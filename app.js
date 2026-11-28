@@ -674,11 +674,20 @@ $('#d-delete').onclick = async () => {
 };
 
 /* ================= 设置页 ================= */
+function renderPlaceStatus() {
+  const el = $('#place-status');
+  if (!el) return;
+  el.innerHTML =
+    (settings.school.lng != null ? '🎓 学校：已定位' : '🎓 学校：<b style="color:var(--danger)">未定位</b>') +
+    '　　' +
+    (settings.company.lng != null ? '🏢 公司：已定位' : '🏢 公司：<b style="color:var(--danger)">未定位</b>');
+}
 function fillSettingsForm() {
   $('#set-key').value = settings.key || '';
   $('#set-code').value = settings.code || '';
   $('#set-school').value = settings.school.address || '';
   $('#set-company').value = settings.company.address || '';
+  renderPlaceStatus();
 }
 $('#set-save').onclick = async () => {
   const newKey = $('#set-key').value.trim();
@@ -725,6 +734,7 @@ $('#set-geo').onclick = async () => {
     }
   }
   saveSettings();
+  renderPlaceStatus();
   renderFixedMarkers();
   fitAll();
   if (ok) {
@@ -823,7 +833,7 @@ function switchView(name) {
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === name));
   if (name === 'map' && map) setTimeout(() => map.resize(), 60);
   if (name === 'list') renderList();
-  if (name === 'settings') refreshStorageInfo();
+  if (name === 'settings') { refreshStorageInfo(); renderPlaceStatus(); }
   if (name === 'add' && !editingId) { /* 保留表单中已填内容 */ }
 }
 $$('.tab').forEach(t => { t.onclick = () => switchView(t.dataset.view); });
@@ -842,6 +852,7 @@ async function afterAmapReady() {
   saveSettings();
   initMap();
   renderFixedMarkers();
+  renderPlaceStatus();
   renderListingMarkers();
   fitAll();
   if (settings.school.lng == null || settings.company.lng == null) {

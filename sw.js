@@ -1,5 +1,5 @@
-/* 租房整理 Service Worker：在线优先，离线时回退到缓存 */
-const CACHE = 'zufang-shell-v2';
+/* 租房整理 Service Worker：缓存优先秒开，后台静默更新（stale-while-revalidate） */
+const CACHE = 'zufang-shell-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -28,16 +28,19 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   // 只接管同源静态资源；高德 API / 瓦片等一律走网络
   if (url.origin !== location.origin || e.request.method !== 'GET') return;
-  // 在线优先：成功则更新缓存，失败（离线）回退缓存
+  // 有缓存先秒回（保证打开速度），同时后台拉取最新版存入缓存
   e.respondWith(
-    fetch(e.request)
-      .then(resp => {
-        if (resp && resp.ok) {
-          const copy = resp.clone();
-          caches.open(CACHE).then(c => c.put(e.request, copy));
-        }
-        return resp;
-      })
-      .catch(() => caches.match(e.request))
+    caches.match(e.request).then(hit => {
+      const fresh = fetch(e.request)
+        .then(resp => {
+          if (resp && resp.ok) {
+            const copy = resp.clone();
+            caches.open(CACHE).then(c => c.put(e.request, copy));
+          }
+          return resp;
+        })
+        .catch(() => hit);
+      return hit || fresh;
+    })
   );
 });

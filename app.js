@@ -155,6 +155,7 @@ function makePlanner(mode) {
   if (mode === 'ride') return new AMap.Riding();
   return new AMap.Walking();
 }
+let lastRouteError = ''; // 记录高德返回的失败原因，便于排查
 function routeMinutes(mode, from, to) {
   return new Promise(resolve => {
     let done = false;
@@ -164,14 +165,21 @@ function routeMinutes(mode, from, to) {
       makePlanner(mode).search(
         [{ lnglat: [from.lng, from.lat] }, { lnglat: [to.lng, to.lat] }],
         (st, rs) => {
-          if (st !== 'complete' || !rs) return finish(null);
+          if (st !== 'complete' || !rs) {
+            lastRouteError = MODE_LABEL[mode] + '：' + st + (rs && rs.info ? '（' + rs.info + '）' : '');
+            return finish(null);
+          }
           let sec = null;
           if (mode === 'transit') sec = rs.plans && rs.plans[0] && rs.plans[0].time;
           else sec = rs.routes && rs.routes[0] && rs.routes[0].time;
+          if (!sec) lastRouteError = MODE_LABEL[mode] + '：无可用路线';
           finish(sec ? Math.max(1, Math.round(sec / 60)) : null);
         }
       );
-    } catch (e) { finish(null); }
+    } catch (e) {
+      lastRouteError = MODE_LABEL[mode] + '：' + (e && e.message ? e.message : '调用异常');
+      finish(null);
+    }
   });
 }
 const MODES = ['drive', 'transit', 'ride', 'walk'];
@@ -179,15 +187,15 @@ const MODE_LABEL = { drive: '🚗 驾车', transit: '🚇 公交', ride: '🚴 �
 
 async function computeCommute(l) {
   const out = { school: {}, company: {} };
-  const jobs = [];
+  // 串行 + 小间隔，避免并发触发高德 QPS 限制导致全部失败
   for (const tk of ['school', 'company']) {
     const t = settings[tk];
     for (const mode of MODES) {
       if (t.lng == null) { out[tk][mode] = null; continue; }
-      jobs.push(routeMinutes(mode, l, t).then(v => { out[tk][mode] = v; }));
+      out[tk][mode] = await routeMinutes(mode, l, t);
+      await new Promise(r => setTimeout(r, 200));
     }
   }
-  await Promise.all(jobs);
   return out;
 }
 // 通勤结果是否完全为空（用于判断需要重算 / 提示用户）
@@ -623,6 +631,8 @@ function renderCommuteTable(l) {
   let html = '';
   if (settings.school.lng == null || settings.company.lng == null) {
     html += '<div style="font-size:12px;color:var(--danger);padding:6px 0">学校或公司尚未定位：请到「设置」页点「重新解析定位」</div>';
+  } else if (commuteEmpty(c) && lastRouteError) {
+    html += '<div style="font-size:12px;color:var(--danger);padding:6px 0">路线规划失败：' + esc(lastRouteError) + '（请把此行截图反馈）</div>';
   }
   html += '<table class="d-commute-table"><tr><th></th>';
   MODES.forEach(m => { html += '<th>' + MODE_LABEL[m] + '</th>'; });
@@ -649,7 +659,7 @@ $('#d-refresh').onclick = async () => {
   } else if (settings.school.lng == null || settings.company.lng == null) {
     toast('未获取到：学校/公司尚未定位，请到「设置」页解析');
   } else {
-    toast('路线规划失败，请检查网络后重试');
+    toast('路线规划失败：' + (lastRouteError || '请检查网络后重试'), 4000);
   }
 };
 $('#d-edit').onclick = () => {

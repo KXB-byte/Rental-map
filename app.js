@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -158,6 +158,20 @@ function makePlanner(mode) {
   return new AMap.Walking();
 }
 let lastRouteError = ''; // 记录高德返回的失败原因，便于排查
+const routeErrors = [];  // 本轮计算中出现的所有不同错误
+function noteRouteError(msg) {
+  lastRouteError = msg;
+  if (routeErrors.indexOf(msg) < 0 && routeErrors.length < 4) routeErrors.push(msg);
+}
+function fmtRouteErr(mode, st, rs) {
+  let detail = '';
+  try {
+    if (rs == null) detail = '';
+    else if (typeof rs === 'string') detail = rs;
+    else detail = rs.info || rs.message || rs.errmsg || JSON.stringify(rs);
+  } catch (e) { detail = String(rs); }
+  return MODE_LABEL[mode] + ' ' + st + (detail ? '（' + String(detail).slice(0, 100) + '）' : '');
+}
 function routeMinutes(mode, from, to) {
   return new Promise(resolve => {
     let done = false;
@@ -168,18 +182,18 @@ function routeMinutes(mode, from, to) {
         [{ lnglat: [from.lng, from.lat] }, { lnglat: [to.lng, to.lat] }],
         (st, rs) => {
           if (st !== 'complete' || !rs) {
-            lastRouteError = MODE_LABEL[mode] + '：' + st + (rs && rs.info ? '（' + rs.info + '）' : '');
+            noteRouteError(fmtRouteErr(mode, st, rs));
             return finish(null);
           }
           let sec = null;
           if (mode === 'transit') sec = rs.plans && rs.plans[0] && rs.plans[0].time;
           else sec = rs.routes && rs.routes[0] && rs.routes[0].time;
-          if (!sec) lastRouteError = MODE_LABEL[mode] + '：无可用路线';
+          if (!sec) noteRouteError(MODE_LABEL[mode] + ' 无可用路线');
           finish(sec ? Math.max(1, Math.round(sec / 60)) : null);
         }
       );
     } catch (e) {
-      lastRouteError = MODE_LABEL[mode] + '：' + (e && e.message ? e.message : '调用异常');
+      noteRouteError(MODE_LABEL[mode] + ' 异常：' + (e && e.message ? e.message : e));
       finish(null);
     }
   });
@@ -189,6 +203,7 @@ const MODE_LABEL = { drive: '🚗 驾车', transit: '🚇 公交', ride: '🚴 �
 
 async function computeCommute(l) {
   const out = { school: {}, company: {} };
+  routeErrors.length = 0;
   // 串行 + 小间隔，避免并发触发高德 QPS 限制导致全部失败
   for (const tk of ['school', 'company']) {
     const t = settings[tk];
@@ -632,8 +647,9 @@ function renderCommuteTable(l) {
   let html = '';
   if (settings.school.lng == null || settings.company.lng == null) {
     html += '<div style="font-size:12px;color:var(--danger);padding:6px 0">学校或公司尚未定位：请到「设置」页点「重新解析定位」</div>';
-  } else if (commuteEmpty(c) && lastRouteError) {
-    html += '<div style="font-size:12px;color:var(--danger);padding:6px 0">路线规划失败：' + esc(lastRouteError) + '（请把此行截图反馈）</div>';
+  } else if (commuteEmpty(c) && (routeErrors.length || lastRouteError)) {
+    const msg = routeErrors.length ? routeErrors.join('；') : lastRouteError;
+    html += '<div style="font-size:12px;color:var(--danger);padding:6px 0">路线规划失败：' + esc(msg) + '（请把此行截图反馈）</div>';
   }
   html += '<table class="d-commute-table"><tr><th></th>';
   MODES.forEach(m => { html += '<th>' + MODE_LABEL[m] + '</th>'; });

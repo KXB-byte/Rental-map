@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.4.2';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -172,31 +172,47 @@ function fmtRouteErr(mode, st, rs) {
   } catch (e) { detail = String(rs); }
   return MODE_LABEL[mode] + ' ' + st + (detail ? '（' + String(detail).slice(0, 100) + '）' : '');
 }
-function routeMinutes(mode, from, to) {
+function routeMinutesOnce(mode, from, to) {
   return new Promise(resolve => {
     let done = false;
     const finish = v => { if (!done) { done = true; resolve(v); } };
-    setTimeout(() => finish(null), 12000); // 超时兜底
+    setTimeout(() => finish({ min: null }), 15000); // 超时兜底
     try {
-      makePlanner(mode).search(
-        [{ lnglat: [from.lng, from.lat] }, { lnglat: [to.lng, to.lat] }],
-        (st, rs) => {
-          if (st !== 'complete' || !rs) {
-            noteRouteError(fmtRouteErr(mode, st, rs));
-            return finish(null);
-          }
-          let sec = null;
-          if (mode === 'transit') sec = rs.plans && rs.plans[0] && rs.plans[0].time;
-          else sec = rs.routes && rs.routes[0] && rs.routes[0].time;
-          if (!sec) noteRouteError(MODE_LABEL[mode] + ' 无可用路线');
-          finish(sec ? Math.max(1, Math.round(sec / 60)) : null);
+      const planner = makePlanner(mode);
+      const cb = (st, rs) => {
+        if (st !== 'complete' || !rs) {
+          const info = rs && rs.info ? String(rs.info) : '';
+          finish({ min: null, qps: info.indexOf('CUQPS') >= 0, err: fmtRouteErr(mode, st, rs) });
+          return;
         }
-      );
+        let sec = null;
+        if (mode === 'transit') sec = rs.plans && rs.plans[0] && rs.plans[0].time;
+        else sec = rs.routes && rs.routes[0] && rs.routes[0].time;
+        if (!sec) finish({ min: null, err: MODE_LABEL[mode] + ' 无可用路线' });
+        else finish({ min: Math.max(1, Math.round(sec / 60)) });
+      };
+      if (mode === 'transit') {
+        // 公交规划的参数格式与其他方式不同：两个 LngLat 对象
+        planner.search(new AMap.LngLat(from.lng, from.lat), new AMap.LngLat(to.lng, to.lat), cb);
+      } else {
+        planner.search([{ lnglat: [from.lng, from.lat] }, { lnglat: [to.lng, to.lat] }], cb);
+      }
     } catch (e) {
-      noteRouteError(MODE_LABEL[mode] + ' 异常：' + (e && e.message ? e.message : e));
-      finish(null);
+      finish({ min: null, err: MODE_LABEL[mode] + ' 异常：' + (e && e.message ? e.message : e) });
     }
   });
+}
+async function routeMinutes(mode, from, to) {
+  // 遇到 QPS 限流时等待重试，最多 3 次
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const r = await routeMinutesOnce(mode, from, to);
+    if (r.min != null) return r.min;
+    if (r.qps) { await new Promise(res => setTimeout(res, 1500)); continue; }
+    if (r.err) noteRouteError(r.err);
+    return null;
+  }
+  noteRouteError(MODE_LABEL[mode] + ' 持续限流，请稍后再试');
+  return null;
 }
 const MODES = ['drive', 'transit', 'ride', 'walk'];
 const MODE_LABEL = { drive: '🚗 驾车', transit: '🚇 公交', ride: '🚴 骑行', walk: '🚶 步行' };
@@ -210,7 +226,7 @@ async function computeCommute(l) {
     for (const mode of MODES) {
       if (t.lng == null) { out[tk][mode] = null; continue; }
       out[tk][mode] = await routeMinutes(mode, l, t);
-      await new Promise(r => setTimeout(r, 200));
+      await new Promise(r => setTimeout(r, 500)); // 控制频率，避免触发高德 QPS 限流
     }
   }
   return out;

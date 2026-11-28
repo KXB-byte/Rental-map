@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -266,13 +266,11 @@ function renderFixedMarkers() {
     el.className = 'mk mk-fixed ' + d.cls;
     el.textContent = d.label;
     const m = new AMap.Marker({ position: [info.lng, info.lat], content: el, anchor: 'center', draggable: true });
-    m.on('dragend', async () => {
+    m.on('dragend', () => {
       const p = m.getPosition();
       info.lng = p.lng; info.lat = p.lat;
       saveSettings();
-      toast('已更新' + (d.k === 'school' ? '学校' : '公司') + '位置，正在重算通勤时间…');
-      await recomputeAllCommutes();
-      toast('通勤时间已更新');
+      toast('已更新' + (d.k === 'school' ? '学校' : '公司') + '位置');
     });
     m.setMap(map);
     if (d.k === 'school') schoolMarker = m; else companyMarker = m;
@@ -635,7 +633,6 @@ $('#btn-save-listing').onclick = async () => {
       l = { id: uid(), createdAt: now, commute: null };
       listings.push(l);
     }
-    const oldAddr = l.address;
     l.address = address;
     l.lng = formCoords.lng; l.lat = formCoords.lat;
     l.price = $('#f-price').value ? Number($('#f-price').value) : null;
@@ -652,11 +649,6 @@ $('#btn-save-listing').onclick = async () => {
         const blob = await compressImage(f);
         await dbPut('photos', { id: uid(), listingId: l.id, kind: kind, blob: blob, ts: now });
       }
-    }
-    // 4. 通勤时间（位置变了或之前没算出来才重算）
-    if (!editingId || oldAddr !== l.address || commuteIncomplete(l.commute)) {
-      toast('已保存，正在计算通勤时间…');
-      l.commute = await computeCommute(l);
     }
     await dbPut('listings', l);
     const wasEditing = !!editingId;
@@ -731,9 +723,6 @@ function renderCommuteTable(l) {
   let html = '';
   if (settings.school.lng == null || settings.company.lng == null) {
     html += '<div style="font-size:12px;color:var(--danger);padding:6px 0">学校或公司尚未定位：请到「设置」页点「重新解析定位」</div>';
-  } else if (commuteEmpty(c) && (routeErrors.length || lastRouteError)) {
-    const msg = routeErrors.length ? routeErrors.join('；') : lastRouteError;
-    html += '<div style="font-size:12px;color:var(--danger);padding:6px 0">路线规划失败：' + esc(msg) + '（请把此行截图反馈）</div>';
   }
   html += '<table class="d-commute-table"><tr><th></th>';
   MODES.forEach(m => { html += '<th>' + MODE_LABEL[m] + '</th>'; });
@@ -902,23 +891,6 @@ $('#lightbox').addEventListener('wheel', e => {
   });
 })();
 
-$('#d-refresh').onclick = async () => {
-  const l = listings.find(x => x.id === detailId);
-  if (!l || l.lng == null) return;
-  toast('正在刷新通勤时间…');
-  l.commute = await computeCommute(l);
-  l.updatedAt = Date.now();
-  await dbPut('listings', l);
-  renderCommuteTable(l);
-  renderList();
-  if (!commuteEmpty(l.commute)) {
-    toast('已刷新');
-  } else if (settings.school.lng == null || settings.company.lng == null) {
-    toast('未获取到：学校/公司尚未定位，请到「设置」页解析');
-  } else {
-    toast('路线规划失败：' + (lastRouteError || '请检查网络后重试'), 4000);
-  }
-};
 $('#d-edit').onclick = () => {
   const l = listings.find(x => x.id === detailId);
   if (!l) return;
@@ -1006,11 +978,7 @@ $('#set-geo').onclick = async () => {
   renderPlaceStatus();
   renderFixedMarkers();
   fitAll();
-  if (ok) {
-    toast('定位成功，正在重算通勤时间…');
-    await recomputeAllCommutes();
-    toast('完成');
-  }
+  if (ok) toast('定位成功');
 };
 
 /* 导出 / 导入 / 清空 */
@@ -1126,18 +1094,6 @@ async function afterAmapReady() {
   fitAll();
   if (settings.school.lng == null || settings.company.lng == null) {
     toast('学校或公司定位失败：请到「设置」页检查地址后点「重新解析定位」', 3500);
-  }
-  // 补齐缺失的通勤时间（包括之前算出全空的）
-  const missing = listings.filter(l => l.lng != null && commuteIncomplete(l.commute));
-  if (missing.length) {
-    toast('正在计算 ' + missing.length + ' 套房源的通勤时间…');
-    for (const l of missing) {
-      l.commute = await computeCommute(l);
-      await dbPut('listings', l);
-      if (commuteEmpty(l.commute)) break; // 接口持续失败时停止，避免请求风暴加剧限流
-      await new Promise(r => setTimeout(r, 1000));
-    }
-    renderList();
   }
 }
 

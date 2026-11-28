@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -265,13 +265,7 @@ function renderFixedMarkers() {
     const el = document.createElement('div');
     el.className = 'mk mk-fixed ' + d.cls;
     el.textContent = d.label;
-    const m = new AMap.Marker({ position: [info.lng, info.lat], content: el, anchor: 'center', draggable: true });
-    m.on('dragend', () => {
-      const p = m.getPosition();
-      info.lng = p.lng; info.lat = p.lat;
-      saveSettings();
-      toast('已更新' + (d.k === 'school' ? '学校' : '公司') + '位置');
-    });
+    const m = new AMap.Marker({ position: [info.lng, info.lat], content: el, anchor: 'center' });
     m.setMap(map);
     if (d.k === 'school') schoolMarker = m; else companyMarker = m;
   }
@@ -368,6 +362,63 @@ $('#btn-locate').onclick = () => {
     }
   });
 };
+
+/* ---- 地图地点搜索 ---- */
+let searchMarker = null;
+let msTimer = null;
+
+$('#ms-input').addEventListener('input', () => {
+  const kw = $('#ms-input').value.trim();
+  clearTimeout(msTimer);
+  if (!kw || !amapLoaded) { $('#ms-suggest').classList.add('hidden'); return; }
+  msTimer = setTimeout(() => {
+    const AC = AMap.AutoComplete || AMap.Autocomplete;
+    new AC({ city: '北京', citylimit: true }).search(kw, (st, rs) => {
+      const box = $('#ms-suggest');
+      if (st !== 'complete' || !rs.tips || !rs.tips.length) { box.classList.add('hidden'); return; }
+      box.innerHTML = '';
+      rs.tips.slice(0, 6).forEach(tip => {
+        const div = document.createElement('div');
+        div.className = 'tip';
+        div.innerHTML = esc(tip.name) + ' <span class="dist">' + esc(tip.district || '') + '</span>';
+        div.onclick = () => pickSearchTip(tip);
+        box.appendChild(div);
+      });
+      box.classList.remove('hidden');
+    });
+  }, 300);
+});
+async function pickSearchTip(tip) {
+  $('#ms-suggest').classList.add('hidden');
+  $('#ms-input').value = tip.name;
+  let loc = (tip.location && tip.location.lng)
+    ? { lng: tip.location.lng, lat: tip.location.lat }
+    : null;
+  if (!loc) {
+    try { loc = await geocodeAddress(tip.name); }
+    catch (e) { toast('该地点定位失败，换个写法试试'); return; }
+  }
+  clearSearchMarker();
+  const el = document.createElement('div');
+  el.className = 'mk mk-searchpin';
+  el.textContent = '📍';
+  searchMarker = new AMap.Marker({ position: [loc.lng, loc.lat], content: el, anchor: 'bottom-center' });
+  searchMarker.setMap(map);
+  map.setZoomAndCenter(16, [loc.lng, loc.lat]);
+  $('#ms-clear').style.display = 'block';
+}
+function clearSearchMarker() {
+  if (searchMarker) { searchMarker.setMap(null); searchMarker = null; }
+}
+$('#ms-clear').onclick = () => {
+  clearSearchMarker();
+  $('#ms-input').value = '';
+  $('#ms-clear').style.display = 'none';
+};
+// 点击搜索框以外区域时收起联想
+document.addEventListener('click', e => {
+  if (!e.target.closest('#map-search')) $('#ms-suggest').classList.add('hidden');
+});
 
 /* ================= 通勤重算 ================= */
 async function recomputeAllCommutes() {

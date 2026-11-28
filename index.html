@@ -86,6 +86,27 @@
   .mc-item .mc-meta{color:var(--muted);font-size:12px;flex:1}
   .mc-item .mc-commute{color:var(--primary);font-size:12px;white-space:nowrap}
 
+  /* 地图搜索 */
+  #map-search{position:absolute;top:12px;left:12px;right:12px;z-index:10}
+  #ms-input{
+    width:100%;padding:11px 38px 11px 14px;border:none;border-radius:12px;
+    background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.15);font-size:14px;
+  }
+  #ms-clear{
+    position:absolute;right:8px;top:24px;transform:translateY(-50%);
+    width:26px;height:26px;border:none;border-radius:50%;background:#e5e7eb;color:#6b7280;
+    font-size:15px;line-height:1;cursor:pointer;display:none;padding:0;
+  }
+  #ms-suggest{
+    position:absolute;left:0;right:0;top:calc(100% + 6px);background:#fff;border-radius:12px;
+    box-shadow:0 8px 24px rgba(0,0,0,.15);max-height:260px;overflow-y:auto;z-index:11;
+  }
+  #ms-suggest.hidden{display:none}
+  #ms-suggest .tip{padding:11px 14px;border-top:1px solid var(--line);font-size:14px;cursor:pointer}
+  #ms-suggest .tip:first-child{border-top:none}
+  #ms-suggest .tip .dist{color:var(--muted);font-size:12px}
+  .mk-searchpin{font-size:30px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35))}
+
   /* 地图标注 */
   .mk{cursor:pointer;user-select:none}
   .mk-price{
@@ -274,6 +295,11 @@
   <!-- 地图 -->
   <section id="view-map" class="view active">
     <div id="map"></div>
+    <div id="map-search">
+      <input id="ms-input" type="text" placeholder="🔍 搜索地点，看看在哪" autocomplete="off">
+      <button id="ms-clear">×</button>
+      <div id="ms-suggest" class="hidden"></div>
+    </div>
     <button id="btn-locate" title="定位到我">📍</button>
     <div id="map-card" class="hidden"></div>
   </section>
@@ -382,7 +408,7 @@
         <input id="set-company" type="text">
         <div class="set-btns"><button class="btn-plain" id="set-geo">重新解析定位</button></div>
         <div id="place-status" style="font-size:13px;margin-top:8px"></div>
-        <p class="hint">解析后地图上会出现 🎓 学校、🏢 公司 两个标记；位置有偏差时，直接在地图上<b>长按拖动标记</b>微调，通勤时间会自动重算。</p>
+        <p class="hint">解析后地图上会出现 🎓 学校、🏢 公司 两个标记；位置有偏差时，修改地址后点「重新解析定位」即可。</p>
       </div>
 
       <div class="set-card">

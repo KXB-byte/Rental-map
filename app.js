@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -260,15 +260,32 @@ function renderListingMarkers() {
   if (!map) return;
   listingMarkers.forEach(o => o.marker.setMap(null));
   listingMarkers = [];
+  // 同一位置（约10米网格）的房源合并为一个标记，避免互相遮挡
+  const groups = {};
   for (const l of listings) {
     if (l.lng == null) continue;
+    const key = l.lng.toFixed(4) + ',' + l.lat.toFixed(4);
+    (groups[key] = groups[key] || []).push(l);
+  }
+  for (const key of Object.keys(groups)) {
+    const g = groups[key];
     const el = document.createElement('div');
     el.className = 'mk mk-price';
-    el.textContent = l.price ? '¥' + l.price : '面议';
-    const m = new AMap.Marker({ position: [l.lng, l.lat], content: el, anchor: 'bottom-center' });
-    m.on('click', () => showMapCard(l));
-    m.setMap(map);
-    listingMarkers.push({ marker: m, id: l.id });
+    if (g.length === 1) {
+      const l = g[0];
+      el.textContent = l.price ? '¥' + l.price : '面议';
+      const m = new AMap.Marker({ position: [l.lng, l.lat], content: el, anchor: 'bottom-center' });
+      m.on('click', () => showMapCard(l));
+      m.setMap(map);
+      listingMarkers.push({ marker: m, id: l.id });
+    } else {
+      const prices = g.map(x => x.price).filter(p => p != null);
+      el.textContent = (prices.length ? '¥' + Math.min.apply(null, prices) + '起 · ' : '') + g.length + '套';
+      const m = new AMap.Marker({ position: [g[0].lng, g[0].lat], content: el, anchor: 'bottom-center' });
+      m.on('click', () => showMultiCard(g));
+      m.setMap(map);
+      listingMarkers.push({ marker: m, id: 'group-' + key });
+    }
   }
 }
 function fitAll() {
@@ -280,17 +297,45 @@ function fitAll() {
   if (pts.length) map.setFitView(null, false, [80, 60, 140, 60]);
 }
 function showMapCard(l) {
-  $('#mc-title').textContent = (l.price ? '¥' + l.price + '/月' : '价格面议') + (l.area ? ' · ' + l.area + '㎡' : '');
-  $('#mc-sub').textContent = l.address;
-  const c = l.commute || {};
-  const s = c.school || {}, co = c.company || {};
-  $('#mc-commute').textContent =
-    '🏢 公司：驾车' + fmtMin(co.drive) + ' / 公交' + fmtMin(co.transit) + '　' +
-    '🎓 学校：驾车' + fmtMin(s.drive) + ' / 公交' + fmtMin(s.transit);
-  $('#mc-detail').onclick = () => openDetail(l.id);
-  $('#map-card').classList.remove('hidden');
+  const c = $('#map-card');
+  const cm = l.commute || {};
+  const s = cm.school || {}, co = cm.company || {};
+  c.innerHTML =
+    '<h3>' + (l.price ? '¥' + esc(l.price) + '/月' : '价格面议') + (l.area ? ' · ' + esc(l.area) + '㎡' : '') + '</h3>' +
+    '<div class="sub">' + esc(l.address) + '</div>' +
+    '<div class="commute">🏢 公司：驾车' + fmtMin(co.drive) + ' / 公交' + fmtMin(co.transit) + '　' +
+    '🎓 学校：驾车' + fmtMin(s.drive) + ' / 公交' + fmtMin(s.transit) + '</div>' +
+    '<div class="row"><button class="primary" data-act="detail" data-id="' + l.id + '">查看详情</button>' +
+    '<button data-act="close">关闭</button></div>';
+  c.classList.remove('hidden');
 }
-$('#mc-close').onclick = () => $('#map-card').classList.add('hidden');
+function showMultiCard(group) {
+  const c = $('#map-card');
+  const sorted = group.slice().sort((a, b) => (a.price || Infinity) - (b.price || Infinity));
+  let html = '<h3>这个位置共 ' + group.length + ' 套房源</h3><div class="mc-list">';
+  sorted.forEach(l => {
+    const co = (l.commute && l.commute.company) || {};
+    html += '<div class="mc-item" data-id="' + l.id + '">' +
+      '<b>' + (l.price ? '¥' + esc(l.price) : '面议') + '</b>' +
+      '<span class="mc-meta">' + (l.area ? esc(l.area) + '㎡' : '') + (l.orient ? ' · ' + esc(l.orient) : '') + '</span>' +
+      '<span class="mc-commute">🚇 ' + fmtMin(co.transit != null ? co.transit : co.drive) + '</span>' +
+      '</div>';
+  });
+  html += '</div><div class="row"><button data-act="close">关闭</button></div>';
+  c.innerHTML = html;
+  c.classList.remove('hidden');
+}
+// 卡片内按钮 / 列表项统一走事件委托
+$('#map-card').addEventListener('click', e => {
+  const actBtn = e.target.closest('[data-act]');
+  if (actBtn) {
+    if (actBtn.dataset.act === 'close') $('#map-card').classList.add('hidden');
+    else if (actBtn.dataset.act === 'detail') openDetail(actBtn.dataset.id);
+    return;
+  }
+  const item = e.target.closest('.mc-item');
+  if (item) openDetail(item.dataset.id);
+});
 
 $('#btn-locate').onclick = () => {
   if (!amapLoaded) return toast('请先配置高德 Key');

@@ -80,6 +80,11 @@
   #map-card .row{display:flex;gap:10px}
   #map-card .row button{flex:1;padding:9px 0;border-radius:10px;border:1px solid var(--line);background:#f9fafb;font-size:14px;cursor:pointer}
   #map-card .row button.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+  .mc-list{max-height:200px;overflow-y:auto;margin:4px 0}
+  .mc-item{display:flex;align-items:center;gap:8px;padding:9px 2px;border-top:1px solid var(--line);cursor:pointer;font-size:14px}
+  .mc-item b{color:var(--price)}
+  .mc-item .mc-meta{color:var(--muted);font-size:12px;flex:1}
+  .mc-item .mc-commute{color:var(--primary);font-size:12px;white-space:nowrap}
 
   /* 地图标注 */
   .mk{cursor:pointer;user-select:none}
@@ -269,15 +274,7 @@
   <section id="view-map" class="view active">
     <div id="map"></div>
     <button id="btn-locate" title="定位到我">📍</button>
-    <div id="map-card" class="hidden">
-      <h3 id="mc-title"></h3>
-      <div class="sub" id="mc-sub"></div>
-      <div class="commute" id="mc-commute"></div>
-      <div class="row">
-        <button id="mc-detail" class="primary">查看详情</button>
-        <button id="mc-close">关闭</button>
-      </div>
-    </div>
+    <div id="map-card" class="hidden"></div>
   </section>
 
   <!-- 列表 -->

@@ -589,15 +589,14 @@ async function openDetail(id) {
     gal.innerHTML = '<div class="none">暂无照片</div>';
   } else {
     gal.innerHTML = '';
-    photos.forEach(p => {
+    const urls = [];
+    photos.forEach((p, i) => {
       const url = detailTrack.url(URL.createObjectURL(p.blob));
+      urls.push(url);
       const div = document.createElement('div');
       div.className = 'g';
       div.innerHTML = '<img src="' + url + '"><span class="tag">' + (p.kind === 'field' ? '实地' : '房源') + '</span>';
-      div.onclick = () => {
-        $('#lb-img').src = url;
-        $('#lightbox').classList.remove('hidden');
-      };
+      div.onclick = () => openLightbox(urls, i);
       gal.appendChild(div);
     });
   }
@@ -643,7 +642,125 @@ function renderCommuteTable(l) {
   $('#d-commute').innerHTML = html;
 }
 $('#d-back').onclick = () => { $('#detail').classList.remove('open'); detailId = null; };
-$('#lightbox').onclick = () => $('#lightbox').classList.add('hidden');
+
+/* ================= 灯箱（左右滑动 / 双指缩放 / 双击放大） ================= */
+let lbUrls = [], lbIndex = 0;
+let lbScale = 1, lbX = 0, lbY = 0;
+
+function openLightbox(urls, idx) {
+  lbUrls = urls;
+  lbIndex = idx;
+  $('#lightbox').classList.remove('hidden');
+  showLb();
+}
+function showLb() {
+  $('#lb-img').src = lbUrls[lbIndex];
+  $('#lb-counter').textContent = (lbIndex + 1) + ' / ' + lbUrls.length;
+  const multi = lbUrls.length > 1;
+  $('#lb-prev').style.display = multi ? 'flex' : 'none';
+  $('#lb-next').style.display = multi ? 'flex' : 'none';
+  lbReset();
+}
+function lbReset() { lbScale = 1; lbX = 0; lbY = 0; lbApply(true); }
+function lbApply(anim) {
+  const img = $('#lb-img');
+  img.classList.toggle('noanim', !anim);
+  img.style.transform = 'translate(' + lbX + 'px,' + lbY + 'px) scale(' + lbScale + ')';
+}
+function lbClamp() {
+  const img = $('#lb-img');
+  const mx = (lbScale - 1) * img.offsetWidth / 2;
+  const my = (lbScale - 1) * img.offsetHeight / 2;
+  lbX = Math.max(-mx, Math.min(mx, lbX));
+  lbY = Math.max(-my, Math.min(my, lbY));
+}
+function lbNav(d) {
+  if (lbUrls.length < 2) return;
+  lbIndex = (lbIndex + d + lbUrls.length) % lbUrls.length;
+  showLb();
+}
+$('#lb-close').onclick = () => $('#lightbox').classList.add('hidden');
+$('#lb-prev').onclick = e => { e.stopPropagation(); lbNav(-1); };
+$('#lb-next').onclick = e => { e.stopPropagation(); lbNav(1); };
+$('#lightbox').onclick = e => {
+  if (e.target.id === 'lightbox') $('#lightbox').classList.add('hidden'); // 点空白处关闭
+};
+$('#lightbox').addEventListener('wheel', e => {
+  e.preventDefault();
+  lbScale = Math.max(1, Math.min(4, lbScale * (e.deltaY < 0 ? 1.15 : 0.87)));
+  lbClamp();
+  lbApply(false);
+}, { passive: false });
+
+(function bindLightboxTouch() {
+  const lb = $('#lightbox');
+  let t1 = null;      // 单指起点
+  let pinch = null;   // 双指 {d0, s0}
+  let lastTap = 0;
+  let moved = false;
+
+  lb.addEventListener('touchstart', e => {
+    if (e.touches.length === 1) {
+      t1 = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      moved = false;
+    } else if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinch = { d0: Math.hypot(dx, dy), s0: lbScale };
+      t1 = null;
+    }
+  }, { passive: true });
+
+  lb.addEventListener('touchmove', e => {
+    if (e.touches.length === 2 && pinch) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      lbScale = Math.max(1, Math.min(4, pinch.s0 * Math.hypot(dx, dy) / pinch.d0));
+      lbClamp();
+      lbApply(false);
+    } else if (e.touches.length === 1 && t1) {
+      const dx = e.touches[0].clientX - t1.x;
+      const dy = e.touches[0].clientY - t1.y;
+      if (lbScale > 1) {
+        e.preventDefault();
+        lbX += dx; lbY += dy;
+        t1 = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        lbClamp();
+        lbApply(false);
+      } else if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+        moved = true;
+      }
+    }
+  }, { passive: false });
+
+  lb.addEventListener('touchend', e => {
+    if (pinch) {
+      if (e.touches.length < 2) {
+        pinch = null;
+        if (lbScale <= 1.05) lbReset(); else lbApply(true);
+      }
+      return;
+    }
+    if (t1 && e.changedTouches.length) {
+      const dx = e.changedTouches[0].clientX - t1.x;
+      const dy = e.changedTouches[0].clientY - t1.y;
+      if (lbScale === 1 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) {
+        lbNav(dx < 0 ? 1 : -1);           // 左右滑动切换
+      } else if (!moved) {
+        const now = Date.now();
+        if (now - lastTap < 300) {        // 双击：放大 / 还原
+          if (lbScale === 1) { lbScale = 2.5; lbX = 0; lbY = 0; lbApply(true); }
+          else lbReset();
+          lastTap = 0;
+        } else {
+          lastTap = now;
+        }
+      }
+      t1 = null;
+    }
+  });
+})();
 
 $('#d-refresh').onclick = async () => {
   const l = listings.find(x => x.id === detailId);

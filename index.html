@@ -227,10 +227,28 @@
   /* 灯箱 */
   #lightbox{
     position:fixed;inset:0;z-index:600;background:rgba(0,0,0,.92);
-    display:flex;align-items:center;justify-content:center;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;
+    touch-action:none;user-select:none;overflow:hidden;
   }
   #lightbox.hidden{display:none}
-  #lightbox img{max-width:100%;max-height:100%;object-fit:contain}
+  #lightbox img{
+    max-width:100%;max-height:100%;object-fit:contain;
+    transition:transform .18s ease-out;will-change:transform;
+  }
+  #lightbox img.noanim{transition:none}
+  .lb-btn{
+    position:absolute;z-index:610;border:none;background:rgba(0,0,0,.45);color:#fff;
+    width:40px;height:40px;border-radius:50%;font-size:22px;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;padding:0;
+  }
+  #lb-close{top:calc(14px + env(safe-area-inset-top));right:14px}
+  #lb-prev{left:10px;top:50%;transform:translateY(-50%)}
+  #lb-next{right:10px;top:50%;transform:translateY(-50%)}
+  #lb-counter{
+    position:absolute;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;
+    transform:translateX(-50%);color:#fff;font-size:13px;
+    background:rgba(0,0,0,.45);padding:3px 12px;border-radius:12px;
+  }
 
   /* Toast */
   #toast{
@@ -416,7 +434,13 @@
 </div>
 
 <!-- 图片灯箱 -->
-<div id="lightbox" class="hidden"><img id="lb-img" alt=""></div>
+<div id="lightbox" class="hidden">
+  <img id="lb-img" alt="">
+  <button class="lb-btn" id="lb-close">×</button>
+  <button class="lb-btn" id="lb-prev">‹</button>
+  <button class="lb-btn" id="lb-next">›</button>
+  <div id="lb-counter"></div>
+</div>
 
 <div id="toast"></div>
 

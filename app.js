@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -209,15 +209,15 @@ async function routeMinutes(mode, from, to) {
   noteRouteError(MODE_LABEL[mode] + ' 持续限流，请稍后再试');
   return { min: null, dist: null };
 }
-const MODES = ['ride', 'ebike', 'walk'];
-const MODE_LABEL = { ride: '🚴 自行车', ebike: '🛵 电动车', walk: '🚶 步行' };
+const MODES = ['ride', 'ebike'];
+const MODE_LABEL = { ride: '🚴 自行车', ebike: '🛵 电动车' };
 
 const EBIKE_SPEED = 20; // 电动车均速 km/h：JS API 无电动车规划，用骑行真实路线距离推算
 async function computeCommute(l) {
   const out = { school: {}, company: {} };
   routeErrors.length = 0;
   for (const tk of ['school', 'company']) {
-    out[tk] = { ride: null, ebike: null, walk: null };
+    out[tk] = { ride: null, ebike: null };
     const t = settings[tk];
     if (t.lng == null) continue;
     // 自行车（同时取路线距离，推算电动车时间）
@@ -227,8 +227,6 @@ async function computeCommute(l) {
       ? Math.max(1, Math.round(ride.dist / 1000 / EBIKE_SPEED * 60))
       : null;
     await new Promise(r => setTimeout(r, 800)); // 控制频率，避免触发高德 QPS 限流
-    out[tk].walk = (await routeMinutes('walk', l, t)).min;
-    await new Promise(r => setTimeout(r, 800));
   }
   return out;
 }
@@ -317,8 +315,8 @@ function showMapCard(l) {
   c.innerHTML =
     '<h3>' + (l.price ? '¥' + esc(l.price) + '/月' : '价格面议') + (l.area ? ' · ' + esc(l.area) + '㎡' : '') + '</h3>' +
     '<div class="sub">' + esc(l.address) + '</div>' +
-    '<div class="commute">🏢 🛵' + fmtMin(co.ebike) + ' 🚴' + fmtMin(co.ride) + ' 🚶' + fmtMin(co.walk) + '　' +
-    '🎓 🛵' + fmtMin(s.ebike) + ' 🚴' + fmtMin(s.ride) + ' 🚶' + fmtMin(s.walk) + '</div>' +
+    '<div class="commute">🏢 🛵' + fmtMin(co.ebike) + ' 🚴' + fmtMin(co.ride) + '　' +
+    '🎓 🛵' + fmtMin(s.ebike) + ' 🚴' + fmtMin(s.ride) + '</div>' +
     '<div class="row"><button class="primary" data-act="detail" data-id="' + l.id + '">查看详情</button>' +
     '<button data-act="close">关闭</button></div>';
   c.classList.remove('hidden');

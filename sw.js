@@ -1,5 +1,5 @@
 /* 租房整理 Service Worker：缓存优先秒开，后台静默更新（stale-while-revalidate） */
-const CACHE = 'zufang-shell-v4';
+const CACHE = 'zufang-shell-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -12,7 +12,12 @@ const ASSETS = [
 
 self.addEventListener('install', e => {
   e.waitUntil(
-    caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE).then(c =>
+      // no-cache：绕过浏览器 HTTP 缓存，确保预存的是最新文件
+      Promise.all(ASSETS.map(u =>
+        fetch(u, { cache: 'no-cache' }).then(r => { if (r && r.ok) return c.put(u, r); })
+      ))
+    ).then(() => self.skipWaiting())
   );
 });
 
@@ -29,10 +34,10 @@ self.addEventListener('fetch', e => {
   // 只接管同源静态资源；高德 API / 瓦片等一律走网络
   if (url.origin !== location.origin || e.request.method !== 'GET') return;
   if (url.pathname.indexOf('version.json') !== -1) return; // 版本探测始终走网络
-  // 有缓存先秒回（保证打开速度），同时后台拉取最新版存入缓存
   e.respondWith(
     caches.match(e.request).then(hit => {
-      const fresh = fetch(e.request)
+      // no-cache：绕过浏览器 HTTP 缓存，避免拿到过期旧文件导致版本对不上
+      const fresh = fetch(e.request, { cache: 'no-cache' })
         .then(resp => {
           if (resp && resp.ok) {
             const copy = resp.clone();

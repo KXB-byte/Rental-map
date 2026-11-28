@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -1148,6 +1148,9 @@ async function checkUpdate() {
     const r = await fetch('./version.json', { cache: 'no-store' });
     const j = await r.json();
     if (j && j.v && j.v !== APP_VERSION) {
+      // 同一版本只尝试一次，防止异常情况下反复刷新
+      if (localStorage.getItem('zf_update_tried') === j.v) return;
+      localStorage.setItem('zf_update_tried', j.v);
       toast('发现新版本 ' + j.v + '，正在自动更新…', 3000);
       if (window.caches && caches.keys) {
         const keys = await caches.keys();

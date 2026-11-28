@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.8.3';
+const APP_VERSION = '1.8.4';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);

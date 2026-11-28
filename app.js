@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.8.3';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -512,7 +512,8 @@ function resetForm() {
   formCoords = null;
   pendingFiles = { agent: [], field: [] };
   formTrack.revoke();
-  ['f-address', 'f-price', 'f-area', 'f-floor', 'f-agent', 'f-agentphone', 'f-remark'].forEach(id => { $('#' + id).value = ''; });
+  ['f-address', 'f-price', 'f-area', 'f-floor', 'f-agent', 'f-agentphone', 'f-remark',
+   'f-co-ride', 'f-co-ebike', 'f-sc-ride', 'f-sc-ebike'].forEach(id => { $('#' + id).value = ''; });
   $('#f-orient').value = '';
   $('#addr-status').textContent = '';
   $('#prev-agent').innerHTML = '';
@@ -536,6 +537,11 @@ function fillForm(l) {
   $('#f-agent').value = l.agent || '';
   $('#f-agentphone').value = l.agentPhone || '';
   $('#f-remark').value = l.remark || '';
+  const cm = l.commute || {}, co = cm.company || {}, sc = cm.school || {};
+  $('#f-co-ride').value = co.ride != null ? co.ride : '';
+  $('#f-co-ebike').value = co.ebike != null ? co.ebike : '';
+  $('#f-sc-ride').value = sc.ride != null ? sc.ride : '';
+  $('#f-sc-ebike').value = sc.ebike != null ? sc.ebike : '';
   $('#addr-status').textContent = formCoords ? '✓ 已定位' : '';
   $('#form-title').textContent = '编辑房源';
   $('#btn-save-listing').textContent = '保存修改';
@@ -691,6 +697,14 @@ $('#btn-save-listing').onclick = async () => {
     l.agent = $('#f-agent').value.trim();
     l.agentPhone = $('#f-agentphone').value.trim();
     l.remark = $('#f-remark').value.trim();
+    const numOrNull = id => {
+      const v = $('#' + id).value.trim();
+      return v === '' ? null : Math.max(0, Math.round(Number(v)));
+    };
+    l.commute = {
+      company: { ride: numOrNull('f-co-ride'), ebike: numOrNull('f-co-ebike') },
+      school: { ride: numOrNull('f-sc-ride'), ebike: numOrNull('f-sc-ebike') }
+    };
     l.updatedAt = now;
     // 3. 保存照片
     for (const kind of ['agent', 'field']) {
@@ -783,44 +797,6 @@ function renderCommuteTable(l) {
   $('#d-commute').innerHTML = html;
 }
 $('#d-back').onclick = () => history.back();
-
-/* ---- 通勤时间手动填写 ---- */
-$('#d-manual').onclick = () => {
-  const l = listings.find(x => x.id === detailId);
-  if (!l) return;
-  if (!l.commute) l.commute = { school: {}, company: {} };
-  const c = l.commute;
-  const val = (tk, m) => (c[tk] && c[tk][m] != null) ? c[tk][m] : '';
-  let html = '<table class="d-commute-table"><tr><th></th>' +
-    MODES.map(m => '<th>' + MODE_LABEL[m] + '</th>').join('') + '</tr>';
-  for (const tk of ['company', 'school']) {
-    html += '<tr><td>' + (tk === 'company' ? '🏢 到公司' : '🎓 到学校') + '</td>' +
-      MODES.map(m =>
-        '<td><input class="cm-input" type="number" inputmode="numeric" min="0" data-tk="' + tk + '" data-m="' + m +
-        '" value="' + val(tk, m) + '" placeholder="—"></td>'
-      ).join('') + '</tr>';
-  }
-  html += '</table>' +
-    '<div style="display:flex;gap:10px;margin-top:10px">' +
-    '<button id="cm-save" class="btn-primary" style="flex:1;padding:10px 0">保存</button>' +
-    '<button id="cm-cancel" class="btn-plain" style="flex:1;margin-top:0;padding:10px 0">取消</button></div>' +
-    '<div style="font-size:12px;color:var(--muted);margin-top:6px">单位：分钟。可对照高德地图 App 的路线规划填写，留空表示未知。</div>';
-  $('#d-commute').innerHTML = html;
-  $('#cm-save').onclick = async () => {
-    $$('.cm-input').forEach(inp => {
-      const tk = inp.dataset.tk, m = inp.dataset.m;
-      if (!l.commute[tk]) l.commute[tk] = {};
-      const v = inp.value.trim();
-      l.commute[tk][m] = v === '' ? null : Math.max(0, Math.round(Number(v)));
-    });
-    l.updatedAt = Date.now();
-    await dbPut('listings', l);
-    renderCommuteTable(l);
-    renderList();
-    toast('通勤时间已保存');
-  };
-  $('#cm-cancel').onclick = () => renderCommuteTable(l);
-};
 
 /* ================= 灯箱（左右滑动 / 双指缩放 / 双击放大） ================= */
 let lbUrls = [], lbIndex = 0;

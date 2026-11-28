@@ -170,6 +170,8 @@
   #addr-suggest .tip:first-child{border-top:none}
   #addr-suggest .tip .dist{color:var(--muted);font-size:12px}
   #addr-status{font-size:12px;color:#0e9f6e;margin-top:4px;min-height:16px}
+  .cm-form-grid{display:grid;grid-template-columns:auto 1fr 1fr;gap:8px;align-items:center}
+  .cm-form-label{font-size:13px;color:var(--muted);white-space:nowrap}
   .photo-input-row{display:flex;gap:10px}
   .photo-btn{
     flex:1;border:1px dashed #c3cbd6;border-radius:10px;background:#fff;
@@ -374,6 +376,18 @@
       </div>
 
       <div class="form-group">
+        <label>通勤时间（分钟，选填）</label>
+        <div class="cm-form-grid">
+          <span class="cm-form-label">🏢 到公司</span>
+          <input id="f-co-ride" type="number" inputmode="numeric" min="0" placeholder="🚴 自行车">
+          <input id="f-co-ebike" type="number" inputmode="numeric" min="0" placeholder="🛵 电动车">
+          <span class="cm-form-label">🎓 到学校</span>
+          <input id="f-sc-ride" type="number" inputmode="numeric" min="0" placeholder="🚴 自行车">
+          <input id="f-sc-ebike" type="number" inputmode="numeric" min="0" placeholder="🛵 电动车">
+        </div>
+      </div>
+
+      <div class="form-group">
         <label>照片</label>
         <div class="photo-input-row">
           <label class="photo-btn">🖼️ 房源照片<input id="f-photos-agent" type="file" accept="image/*" multiple hidden></label>
@@ -441,13 +455,9 @@
     <div id="d-gallery"></div>
     <div class="d-card" id="d-main"></div>
     <div class="d-card">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <b style="font-size:15px">通勤时间</b>
-        <div style="display:flex;gap:8px">
-          <button id="d-manual" style="border:1px solid var(--line);background:#f9fafb;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer">✎ 手动填写</button>
-        </div>
-      </div>
+      <b style="font-size:15px">通勤时间</b>
       <div id="d-commute"></div>
+      <div style="font-size:12px;color:var(--muted);margin-top:6px">在下方「编辑」里和房源信息一起修改</div>
     </div>
     <div class="d-card" id="d-remark-card" style="display:none">
       <b style="font-size:15px">备注</b>

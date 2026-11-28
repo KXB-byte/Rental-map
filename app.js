@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -1062,6 +1062,23 @@ async function afterAmapReady() {
   }
 }
 
+/* ================= 自动更新检测 ================= */
+// 打开时对比服务器版本，发现新版则清缓存自动刷新（不影响本地房源数据）
+async function checkUpdate() {
+  try {
+    const r = await fetch('./version.json', { cache: 'no-store' });
+    const j = await r.json();
+    if (j && j.v && j.v !== APP_VERSION) {
+      toast('发现新版本 ' + j.v + '，正在自动更新…', 3000);
+      if (window.caches && caches.keys) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
+      }
+      setTimeout(() => location.reload(), 900);
+    }
+  } catch (e) { /* 离线或请求失败时忽略 */ }
+}
+
 (async function boot() {
   fillSettingsForm();
   try {
@@ -1072,6 +1089,7 @@ async function afterAmapReady() {
   }
   listings = await dbAll('listings');
   renderList();
+  checkUpdate();
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(() => {});
   }

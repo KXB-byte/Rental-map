@@ -120,7 +120,7 @@ function loadAmap() {
     window._AMapSecurityConfig = { securityJsCode: settings.code };
     const s = document.createElement('script');
     s.src = 'https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(settings.key) +
-      '&plugin=AMap.Geocoder,AMap.AutoComplete,AMap.Driving,AMap.Transfer,AMap.Walking,AMap.Riding,AMap.Geolocation';
+      '&plugin=AMap.Geocoder,AMap.AutoComplete,AMap.PlaceSearch,AMap.Driving,AMap.Transfer,AMap.Walking,AMap.Riding,AMap.Geolocation';
     s.onload = () => resolve();
     s.onerror = () => reject(new Error('load-fail'));
     document.head.appendChild(s);
@@ -132,24 +132,28 @@ function geocodeAddress(addr) {
     new AMap.Geocoder({ city: '北京', citylimit: true }).getLocation(addr, (st, rs) => {
       if (st === 'complete' && rs.geocodes && rs.geocodes.length) {
         const g = rs.geocodes[0];
-        res({ lng: g.location.lng, lat: g.location.lat, formatted: g.formattedAddress });
-      } else {
-        rej(new Error('geocode-fail'));
+        return res({ lng: g.location.lng, lat: g.location.lat, formatted: g.formattedAddress });
       }
+      // 地理编码查不到时，用 POI 搜索兜底（楼栋、写字楼名更容易命中）
+      new AMap.PlaceSearch({ city: '北京', citylimit: true }).search(addr, (st2, rs2) => {
+        const pois = (st2 === 'complete' && rs2.poiList) ? rs2.poiList.pois : null;
+        if (pois && pois.length && pois[0].location) {
+          const p = pois[0];
+          res({ lng: p.location.lng, lat: p.location.lat, formatted: p.name });
+        } else {
+          rej(new Error('geocode-fail'));
+        }
+      });
     });
   });
 }
 
-/* ---- 路线规划 ---- */
-const planners = {};
-function getPlanner(mode) {
-  if (!planners[mode]) {
-    if (mode === 'drive') planners[mode] = new AMap.Driving();
-    else if (mode === 'transit') planners[mode] = new AMap.Transfer({ city: '北京' });
-    else if (mode === 'ride') planners[mode] = new AMap.Riding();
-    else planners[mode] = new AMap.Walking();
-  }
-  return planners[mode];
+/* ---- 路线规划（每次新建实例，避免并发搜索互相覆盖） ---- */
+function makePlanner(mode) {
+  if (mode === 'drive') return new AMap.Driving();
+  if (mode === 'transit') return new AMap.Transfer({ city: '北京' });
+  if (mode === 'ride') return new AMap.Riding();
+  return new AMap.Walking();
 }
 function routeMinutes(mode, from, to) {
   return new Promise(resolve => {
@@ -157,7 +161,7 @@ function routeMinutes(mode, from, to) {
     const finish = v => { if (!done) { done = true; resolve(v); } };
     setTimeout(() => finish(null), 12000); // 超时兜底
     try {
-      getPlanner(mode).search(
+      makePlanner(mode).search(
         [{ lnglat: [from.lng, from.lat] }, { lnglat: [to.lng, to.lat] }],
         (st, rs) => {
           if (st !== 'complete' || !rs) return finish(null);
@@ -185,6 +189,11 @@ async function computeCommute(l) {
   }
   await Promise.all(jobs);
   return out;
+}
+// 通勤结果是否完全为空（用于判断需要重算 / 提示用户）
+function commuteEmpty(c) {
+  if (!c) return true;
+  return ['school', 'company'].every(tk => MODES.every(m => !c[tk] || c[tk][m] == null));
 }
 
 /* ================= 地图 ================= */
@@ -535,8 +544,8 @@ $('#btn-save-listing').onclick = async () => {
         await dbPut('photos', { id: uid(), listingId: l.id, kind: kind, blob: blob, ts: now });
       }
     }
-    // 4. 通勤时间（位置变了才重算）
-    if (!editingId || oldAddr !== l.address || !l.commute) {
+    // 4. 通勤时间（位置变了或之前没算出来才重算）
+    if (!editingId || oldAddr !== l.address || commuteEmpty(l.commute)) {
       toast('已保存，正在计算通勤时间…');
       l.commute = await computeCommute(l);
     }
@@ -611,7 +620,11 @@ async function openDetail(id) {
 }
 function renderCommuteTable(l) {
   const c = l.commute || { school: {}, company: {} };
-  let html = '<table class="d-commute-table"><tr><th></th>';
+  let html = '';
+  if (settings.school.lng == null || settings.company.lng == null) {
+    html += '<div style="font-size:12px;color:var(--danger);padding:6px 0">学校或公司尚未定位：请到「设置」页点「重新解析定位」</div>';
+  }
+  html += '<table class="d-commute-table"><tr><th></th>';
   MODES.forEach(m => { html += '<th>' + MODE_LABEL[m] + '</th>'; });
   html += '</tr>';
   html += '<tr><td>🏢 到公司</td>' + MODES.map(m => '<td>' + fmtMin(c.company[m]) + '</td>').join('') + '</tr>';
@@ -631,7 +644,13 @@ $('#d-refresh').onclick = async () => {
   await dbPut('listings', l);
   renderCommuteTable(l);
   renderList();
-  toast('已刷新');
+  if (!commuteEmpty(l.commute)) {
+    toast('已刷新');
+  } else if (settings.school.lng == null || settings.company.lng == null) {
+    toast('未获取到：学校/公司尚未定位，请到「设置」页解析');
+  } else {
+    toast('路线规划失败，请检查网络后重试');
+  }
 };
 $('#d-edit').onclick = () => {
   const l = listings.find(x => x.id === detailId);
@@ -825,8 +844,11 @@ async function afterAmapReady() {
   renderFixedMarkers();
   renderListingMarkers();
   fitAll();
-  // 补齐缺失的通勤时间
-  const missing = listings.filter(l => l.lng != null && !l.commute);
+  if (settings.school.lng == null || settings.company.lng == null) {
+    toast('学校或公司定位失败：请到「设置」页检查地址后点「重新解析定位」', 3500);
+  }
+  // 补齐缺失的通勤时间（包括之前算出全空的）
+  const missing = listings.filter(l => l.lng != null && commuteEmpty(l.commute));
   if (missing.length) {
     toast('正在计算 ' + missing.length + ' 套房源的通勤时间…');
     for (const l of missing) {

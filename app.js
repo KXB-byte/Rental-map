@@ -1,5 +1,7 @@
 'use strict';
 
+const APP_VERSION = '1.3.0';
+
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
@@ -815,6 +817,8 @@ function fillSettingsForm() {
   $('#set-school').value = settings.school.address || '';
   $('#set-company').value = settings.company.address || '';
   renderPlaceStatus();
+  const v = $('#app-version');
+  if (v) v.textContent = '版本 ' + APP_VERSION;
 }
 $('#set-save').onclick = async () => {
   const newKey = $('#set-key').value.trim();

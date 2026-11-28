@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.4.2';
+const APP_VERSION = '1.5.0';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -122,7 +122,7 @@ function loadAmap() {
     window._AMapSecurityConfig = { securityJsCode: settings.code };
     const s = document.createElement('script');
     s.src = 'https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(settings.key) +
-      '&plugin=AMap.Geocoder,AMap.AutoComplete,AMap.PlaceSearch,AMap.Driving,AMap.Transfer,AMap.Walking,AMap.Riding,AMap.Geolocation';
+      '&plugin=AMap.Geocoder,AMap.AutoComplete,AMap.PlaceSearch,AMap.Walking,AMap.Riding,AMap.Geolocation';
     s.onload = () => resolve();
     s.onerror = () => reject(new Error('load-fail'));
     document.head.appendChild(s);
@@ -152,8 +152,6 @@ function geocodeAddress(addr) {
 
 /* ---- 路线规划（每次新建实例，避免并发搜索互相覆盖） ---- */
 function makePlanner(mode) {
-  if (mode === 'drive') return new AMap.Driving();
-  if (mode === 'transit') return new AMap.Transfer({ city: '北京' });
   if (mode === 'ride') return new AMap.Riding();
   return new AMap.Walking();
 }
@@ -185,18 +183,15 @@ function routeMinutesOnce(mode, from, to) {
           finish({ min: null, qps: info.indexOf('CUQPS') >= 0, err: fmtRouteErr(mode, st, rs) });
           return;
         }
-        let sec = null;
-        if (mode === 'transit') sec = rs.plans && rs.plans[0] && rs.plans[0].time;
-        else sec = rs.routes && rs.routes[0] && rs.routes[0].time;
-        if (!sec) finish({ min: null, err: MODE_LABEL[mode] + ' 无可用路线' });
-        else finish({ min: Math.max(1, Math.round(sec / 60)) });
+        const r0 = rs.routes && rs.routes[0];
+        const sec = r0 && r0.time;
+        if (!sec) { finish({ min: null, err: MODE_LABEL[mode] + ' 无可用路线' }); return; }
+        finish({
+          min: Math.max(1, Math.round(sec / 60)),
+          dist: r0.distance != null ? r0.distance : null
+        });
       };
-      if (mode === 'transit') {
-        // 公交规划的参数格式与其他方式不同：两个 LngLat 对象
-        planner.search(new AMap.LngLat(from.lng, from.lat), new AMap.LngLat(to.lng, to.lat), cb);
-      } else {
-        planner.search([{ lnglat: [from.lng, from.lat] }, { lnglat: [to.lng, to.lat] }], cb);
-      }
+      planner.search([{ lnglat: [from.lng, from.lat] }, { lnglat: [to.lng, to.lat] }], cb);
     } catch (e) {
       finish({ min: null, err: MODE_LABEL[mode] + ' 异常：' + (e && e.message ? e.message : e) });
     }
@@ -206,28 +201,34 @@ async function routeMinutes(mode, from, to) {
   // 遇到 QPS 限流时等待重试，最多 3 次
   for (let attempt = 0; attempt < 3; attempt++) {
     const r = await routeMinutesOnce(mode, from, to);
-    if (r.min != null) return r.min;
+    if (r.min != null) return r;
     if (r.qps) { await new Promise(res => setTimeout(res, 1500)); continue; }
     if (r.err) noteRouteError(r.err);
-    return null;
+    return { min: null, dist: null };
   }
   noteRouteError(MODE_LABEL[mode] + ' 持续限流，请稍后再试');
-  return null;
+  return { min: null, dist: null };
 }
-const MODES = ['drive', 'transit', 'ride', 'walk'];
-const MODE_LABEL = { drive: '🚗 驾车', transit: '🚇 公交', ride: '🚴 骑行', walk: '🚶 步行' };
+const MODES = ['ride', 'ebike', 'walk'];
+const MODE_LABEL = { ride: '🚴 自行车', ebike: '🛵 电动车', walk: '🚶 步行' };
 
+const EBIKE_SPEED = 20; // 电动车均速 km/h：JS API 无电动车规划，用骑行真实路线距离推算
 async function computeCommute(l) {
   const out = { school: {}, company: {} };
   routeErrors.length = 0;
-  // 串行 + 小间隔，避免并发触发高德 QPS 限制导致全部失败
   for (const tk of ['school', 'company']) {
+    out[tk] = { ride: null, ebike: null, walk: null };
     const t = settings[tk];
-    for (const mode of MODES) {
-      if (t.lng == null) { out[tk][mode] = null; continue; }
-      out[tk][mode] = await routeMinutes(mode, l, t);
-      await new Promise(r => setTimeout(r, 500)); // 控制频率，避免触发高德 QPS 限流
-    }
+    if (t.lng == null) continue;
+    // 自行车（同时取路线距离，推算电动车时间）
+    const ride = await routeMinutes('ride', l, t);
+    out[tk].ride = ride.min;
+    out[tk].ebike = ride.dist != null
+      ? Math.max(1, Math.round(ride.dist / 1000 / EBIKE_SPEED * 60))
+      : null;
+    await new Promise(r => setTimeout(r, 500)); // 控制频率，避免触发高德 QPS 限流
+    out[tk].walk = (await routeMinutes('walk', l, t)).min;
+    await new Promise(r => setTimeout(r, 500));
   }
   return out;
 }
@@ -235,6 +236,11 @@ async function computeCommute(l) {
 function commuteEmpty(c) {
   if (!c) return true;
   return ['school', 'company'].every(tk => MODES.every(m => !c[tk] || c[tk][m] == null));
+}
+// 通勤结果是否缺少当前交通方式的字段（旧数据迁移用，缺了会在启动时补算一次）
+function commuteIncomplete(c) {
+  if (!c) return true;
+  return ['school', 'company'].some(tk => MODES.some(m => !c[tk] || !(m in c[tk])));
 }
 
 /* ================= 地图 ================= */
@@ -319,8 +325,8 @@ function showMapCard(l) {
   c.innerHTML =
     '<h3>' + (l.price ? '¥' + esc(l.price) + '/月' : '价格面议') + (l.area ? ' · ' + esc(l.area) + '㎡' : '') + '</h3>' +
     '<div class="sub">' + esc(l.address) + '</div>' +
-    '<div class="commute">🏢 公司：驾车' + fmtMin(co.drive) + ' / 公交' + fmtMin(co.transit) + '　' +
-    '🎓 学校：驾车' + fmtMin(s.drive) + ' / 公交' + fmtMin(s.transit) + '</div>' +
+    '<div class="commute">🏢 🛵' + fmtMin(co.ebike) + ' 🚴' + fmtMin(co.ride) + ' 🚶' + fmtMin(co.walk) + '　' +
+    '🎓 🛵' + fmtMin(s.ebike) + ' 🚴' + fmtMin(s.ride) + ' 🚶' + fmtMin(s.walk) + '</div>' +
     '<div class="row"><button class="primary" data-act="detail" data-id="' + l.id + '">查看详情</button>' +
     '<button data-act="close">关闭</button></div>';
   c.classList.remove('hidden');
@@ -334,7 +340,7 @@ function showMultiCard(group) {
     html += '<div class="mc-item" data-id="' + l.id + '">' +
       '<b>' + (l.price ? '¥' + esc(l.price) : '面议') + '</b>' +
       '<span class="mc-meta">' + (l.area ? esc(l.area) + '㎡' : '') + (l.orient ? ' · ' + esc(l.orient) : '') + '</span>' +
-      '<span class="mc-commute">🚇 ' + fmtMin(co.transit != null ? co.transit : co.drive) + '</span>' +
+      '<span class="mc-commute">🛵 ' + fmtMin(bestCommute(co)) + '</span>' +
       '</div>';
   });
   html += '</div><div class="row"><button data-act="close">关闭</button></div>';
@@ -378,22 +384,39 @@ async function recomputeAllCommutes() {
 
 /* ================= 列表 ================= */
 const SORTERS = {
+  schoolNear: (a, b) => {
+    const d = distToSchool(a) - distToSchool(b);
+    if (d !== 0) return d;
+    return (a.price || Infinity) - (b.price || Infinity); // 同小区按价格排
+  },
   new: (a, b) => b.createdAt - a.createdAt,
   priceAsc: (a, b) => (a.price || Infinity) - (b.price || Infinity),
   priceDesc: (a, b) => (b.price || 0) - (a.price || 0),
-  areaDesc: (a, b) => (b.area || 0) - (a.area || 0),
-  companyAsc: (a, b) => commuteVal(a, 'company') - commuteVal(b, 'company'),
-  schoolAsc: (a, b) => commuteVal(a, 'school') - commuteVal(b, 'school')
+  areaDesc: (a, b) => (b.area || 0) - (a.area || 0)
 };
-function commuteVal(l, target) {
-  const c = l.commute && l.commute[target];
-  const v = c && (c.transit != null ? c.transit : c.drive);
-  return v == null ? Infinity : v;
+function distToSchool(l) {
+  const s = settings.school;
+  if (s.lng == null || l.lng == null) return Infinity;
+  return haversine(l.lat, l.lng, s.lat, s.lng);
+}
+function haversine(lat1, lng1, lat2, lng2) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+// 卡片上展示的通勤时间：优先电动车，其次自行车、步行
+function bestCommute(c) {
+  if (!c) return null;
+  if (c.ebike != null) return c.ebike;
+  if (c.ride != null) return c.ride;
+  return c.walk != null ? c.walk : null;
 }
 async function renderList() {
   const box = $('#list-cards');
   listTrack.revoke();
-  const key = $('#sort-select').value || 'new';
+  const key = $('#sort-select').value || 'schoolNear';
   const arr = listings.slice().sort(SORTERS[key] || SORTERS.new);
   if (!arr.length) {
     box.innerHTML = '<div class="empty">还没有房源<br>点底部「＋」添加第一套吧</div>';
@@ -412,8 +435,8 @@ async function renderList() {
           (l.orient ? esc(l.orient) + ' · ' : '') +
           (l.floor ? esc(l.floor) + '层' : '') +
         '</div>' +
-        '<div class="commute">🏢 ' + fmtMin(co.transit != null ? co.transit : co.drive) +
-        ' · 🎓 ' + fmtMin(s.transit != null ? s.transit : s.drive) + '</div>' +
+        '<div class="commute">🏢 ' + fmtMin(bestCommute(co)) +
+        ' · 🎓 ' + fmtMin(bestCommute(s)) + '</div>' +
       '</div></div>';
   }).join('');
   $$('#list-cards .card').forEach(card => {
@@ -631,7 +654,7 @@ $('#btn-save-listing').onclick = async () => {
       }
     }
     // 4. 通勤时间（位置变了或之前没算出来才重算）
-    if (!editingId || oldAddr !== l.address || commuteEmpty(l.commute)) {
+    if (!editingId || oldAddr !== l.address || commuteIncomplete(l.commute)) {
       toast('已保存，正在计算通勤时间…');
       l.commute = await computeCommute(l);
     }
@@ -1067,7 +1090,7 @@ async function afterAmapReady() {
     toast('学校或公司定位失败：请到「设置」页检查地址后点「重新解析定位」', 3500);
   }
   // 补齐缺失的通勤时间（包括之前算出全空的）
-  const missing = listings.filter(l => l.lng != null && commuteEmpty(l.commute));
+  const missing = listings.filter(l => l.lng != null && commuteIncomplete(l.commute));
   if (missing.length) {
     toast('正在计算 ' + missing.length + ' 套房源的通勤时间…');
     for (const l of missing) {

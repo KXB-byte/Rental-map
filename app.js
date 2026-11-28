@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -767,6 +767,7 @@ async function openDetail(id) {
     $('#d-remark-card').style.display = 'none';
   }
   renderCommuteTable(l);
+  if (!$('#detail').classList.contains('open')) navPush();
   $('#detail').classList.add('open');
 }
 function renderCommuteTable(l) {
@@ -783,7 +784,7 @@ function renderCommuteTable(l) {
   html += '</table>';
   $('#d-commute').innerHTML = html;
 }
-$('#d-back').onclick = () => { $('#detail').classList.remove('open'); detailId = null; };
+$('#d-back').onclick = () => history.back();
 
 /* ---- 通勤时间手动填写 ---- */
 $('#d-manual').onclick = () => {
@@ -830,6 +831,7 @@ let lbScale = 1, lbX = 0, lbY = 0;
 function openLightbox(urls, idx) {
   lbUrls = urls;
   lbIndex = idx;
+  if ($('#lightbox').classList.contains('hidden')) navPush();
   $('#lightbox').classList.remove('hidden');
   showLb();
 }
@@ -859,11 +861,11 @@ function lbNav(d) {
   lbIndex = (lbIndex + d + lbUrls.length) % lbUrls.length;
   showLb();
 }
-$('#lb-close').onclick = () => $('#lightbox').classList.add('hidden');
+$('#lb-close').onclick = () => history.back();
 $('#lb-prev').onclick = e => { e.stopPropagation(); lbNav(-1); };
 $('#lb-next').onclick = e => { e.stopPropagation(); lbNav(1); };
 $('#lightbox').onclick = e => {
-  if (e.target.id === 'lightbox') $('#lightbox').classList.add('hidden'); // 点空白处关闭
+  if (e.target.id === 'lightbox') history.back(); // 点空白处关闭
 };
 $('#lightbox').addEventListener('wheel', e => {
   e.preventDefault();
@@ -945,7 +947,7 @@ $('#lightbox').addEventListener('wheel', e => {
 $('#d-edit').onclick = () => {
   const l = listings.find(x => x.id === detailId);
   if (!l) return;
-  $('#detail').classList.remove('open');
+  history.back(); // 关闭详情页（由 popstate 统一处理）
   fillForm(l);
   switchView('add');
 };
@@ -957,10 +959,10 @@ $('#d-delete').onclick = async () => {
   for (const p of photos) await dbDel('photos', p.id);
   await dbDel('listings', l.id);
   listings = listings.filter(x => x.id !== l.id);
-  $('#detail').classList.remove('open');
   renderListingMarkers();
   renderList();
   toast('已删除');
+  history.back(); // 关闭详情页
 };
 
 /* ================= 设置页 ================= */
@@ -1125,6 +1127,20 @@ function switchView(name) {
   if (name === 'add' && !editingId) { /* 保留表单中已填内容 */ }
 }
 $$('.tab').forEach(t => { t.onclick = () => switchView(t.dataset.view); });
+
+/* ================= 返回手势支持（左滑/右滑只返回上一级） ================= */
+// 打开详情页、灯箱时向历史栈推入一层；返回手势触发 popstate 时只关闭最上层
+function navPush() {
+  try { history.pushState({ z: Date.now() }, ''); } catch (e) {}
+}
+window.addEventListener('popstate', () => {
+  if (!$('#lightbox').classList.contains('hidden')) {
+    $('#lightbox').classList.add('hidden');
+  } else if ($('#detail').classList.contains('open')) {
+    $('#detail').classList.remove('open');
+    detailId = null;
+  }
+});
 
 /* ================= 启动 ================= */
 async function afterAmapReady() {

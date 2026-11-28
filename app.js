@@ -1,0 +1,873 @@
+'use strict';
+
+/* ================= 工具 ================= */
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+function fmtMin(m) {
+  if (m == null) return '—';
+  if (m < 60) return m + '分钟';
+  const h = Math.floor(m / 60), r = m % 60;
+  return r ? h + '小时' + r + '分' : h + '小时';
+}
+let toastTimer = null;
+function toast(msg, ms) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms || 2400);
+}
+function blobToDataURL(blob) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = rej;
+    r.readAsDataURL(blob);
+  });
+}
+
+/* ================= 设置 ================= */
+const SET_KEY = 'zf_settings_v1';
+const DEFAULT_SETTINGS = {
+  key: '', code: '',
+  school: { address: '北京大学新奥工学大楼', lng: null, lat: null },
+  company: { address: '京东科技大厦', lng: null, lat: null }
+};
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SET_KEY));
+    if (s && s.school && s.company) return Object.assign({}, DEFAULT_SETTINGS, s);
+  } catch (e) { /* 忽略损坏数据 */ }
+  return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+}
+function saveSettings() {
+  localStorage.setItem(SET_KEY, JSON.stringify(settings));
+}
+let settings = loadSettings();
+
+/* ================= IndexedDB ================= */
+let db = null;
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('zufang-db', 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      d.createObjectStore('listings', { keyPath: 'id' });
+      const p = d.createObjectStore('photos', { keyPath: 'id' });
+      p.createIndex('byListing', 'listingId');
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+function idbReq(req) {
+  return new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
+}
+function dbPut(store, val) {
+  return idbReq(db.transaction(store, 'readwrite').objectStore(store).put(val));
+}
+function dbDel(store, key) {
+  return idbReq(db.transaction(store, 'readwrite').objectStore(store).delete(key));
+}
+function dbAll(store) {
+  return idbReq(db.transaction(store, 'readonly').objectStore(store).getAll());
+}
+function dbPhotosOf(listingId) {
+  return idbReq(db.transaction('photos', 'readonly').objectStore('photos').index('byListing').getAll(listingId));
+}
+function dbClear() {
+  return Promise.all([
+    idbReq(db.transaction('listings', 'readwrite').objectStore('listings').clear()),
+    idbReq(db.transaction('photos', 'readwrite').objectStore('photos').clear())
+  ]);
+}
+
+/* ================= 全局状态 ================= */
+let listings = [];
+let map = null;
+let amapLoaded = false;
+let schoolMarker = null, companyMarker = null;
+let listingMarkers = [];       // {marker, id}
+let editingId = null;
+let pendingFiles = { agent: [], field: [] };   // 待保存的新照片 File
+let detailId = null;
+// 对象 URL 按用途分桶管理，避免重渲染时误释放其他视图正在使用的图片
+function makeTracker() {
+  let urls = [];
+  return {
+    url(u) { urls.push(u); return u; },
+    revoke() { urls.forEach(u => { try { URL.revokeObjectURL(u); } catch (e) {} }); urls = []; }
+  };
+}
+const listTrack = makeTracker();
+const detailTrack = makeTracker();
+const formTrack = makeTracker();
+
+/* ================= 高德加载 ================= */
+function loadAmap() {
+  return new Promise((resolve, reject) => {
+    if (window.AMap) return resolve();
+    if (!settings.key || !settings.code) return reject(new Error('no-key'));
+    window._AMapSecurityConfig = { securityJsCode: settings.code };
+    const s = document.createElement('script');
+    s.src = 'https://webapi.amap.com/maps?v=2.0&key=' + encodeURIComponent(settings.key) +
+      '&plugin=AMap.Geocoder,AMap.AutoComplete,AMap.Driving,AMap.Transfer,AMap.Walking,AMap.Riding,AMap.Geolocation';
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('load-fail'));
+    document.head.appendChild(s);
+  });
+}
+
+function geocodeAddress(addr) {
+  return new Promise((res, rej) => {
+    new AMap.Geocoder({ city: '北京', citylimit: true }).getLocation(addr, (st, rs) => {
+      if (st === 'complete' && rs.geocodes && rs.geocodes.length) {
+        const g = rs.geocodes[0];
+        res({ lng: g.location.lng, lat: g.location.lat, formatted: g.formattedAddress });
+      } else {
+        rej(new Error('geocode-fail'));
+      }
+    });
+  });
+}
+
+/* ---- 路线规划 ---- */
+const planners = {};
+function getPlanner(mode) {
+  if (!planners[mode]) {
+    if (mode === 'drive') planners[mode] = new AMap.Driving();
+    else if (mode === 'transit') planners[mode] = new AMap.Transfer({ city: '北京' });
+    else if (mode === 'ride') planners[mode] = new AMap.Riding();
+    else planners[mode] = new AMap.Walking();
+  }
+  return planners[mode];
+}
+function routeMinutes(mode, from, to) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (!done) { done = true; resolve(v); } };
+    setTimeout(() => finish(null), 12000); // 超时兜底
+    try {
+      getPlanner(mode).search(
+        [{ lnglat: [from.lng, from.lat] }, { lnglat: [to.lng, to.lat] }],
+        (st, rs) => {
+          if (st !== 'complete' || !rs) return finish(null);
+          let sec = null;
+          if (mode === 'transit') sec = rs.plans && rs.plans[0] && rs.plans[0].time;
+          else sec = rs.routes && rs.routes[0] && rs.routes[0].time;
+          finish(sec ? Math.max(1, Math.round(sec / 60)) : null);
+        }
+      );
+    } catch (e) { finish(null); }
+  });
+}
+const MODES = ['drive', 'transit', 'ride', 'walk'];
+const MODE_LABEL = { drive: '🚗 驾车', transit: '🚇 公交', ride: '🚴 骑行', walk: '🚶 步行' };
+
+async function computeCommute(l) {
+  const out = { school: {}, company: {} };
+  const jobs = [];
+  for (const tk of ['school', 'company']) {
+    const t = settings[tk];
+    for (const mode of MODES) {
+      if (t.lng == null) { out[tk][mode] = null; continue; }
+      jobs.push(routeMinutes(mode, l, t).then(v => { out[tk][mode] = v; }));
+    }
+  }
+  await Promise.all(jobs);
+  return out;
+}
+
+/* ================= 地图 ================= */
+function initMap() {
+  if (map) return;
+  map = new AMap.Map('map', { zoom: 12, center: [116.397, 39.908] });
+  renderFixedMarkers();
+  renderListingMarkers();
+  fitAll();
+}
+function renderFixedMarkers() {
+  if (!map) return;
+  if (schoolMarker) { schoolMarker.setMap(null); schoolMarker = null; }
+  if (companyMarker) { companyMarker.setMap(null); companyMarker = null; }
+  const defs = [
+    { k: 'school', label: '🎓 学校', cls: 'mk-school' },
+    { k: 'company', label: '🏢 公司', cls: 'mk-company' }
+  ];
+  for (const d of defs) {
+    const info = settings[d.k];
+    if (info.lng == null) continue;
+    const el = document.createElement('div');
+    el.className = 'mk mk-fixed ' + d.cls;
+    el.textContent = d.label;
+    const m = new AMap.Marker({ position: [info.lng, info.lat], content: el, anchor: 'center', draggable: true });
+    m.on('dragend', async () => {
+      const p = m.getPosition();
+      info.lng = p.lng; info.lat = p.lat;
+      saveSettings();
+      toast('已更新' + (d.k === 'school' ? '学校' : '公司') + '位置，正在重算通勤时间…');
+      await recomputeAllCommutes();
+      toast('通勤时间已更新');
+    });
+    m.setMap(map);
+    if (d.k === 'school') schoolMarker = m; else companyMarker = m;
+  }
+}
+function renderListingMarkers() {
+  if (!map) return;
+  listingMarkers.forEach(o => o.marker.setMap(null));
+  listingMarkers = [];
+  for (const l of listings) {
+    if (l.lng == null) continue;
+    const el = document.createElement('div');
+    el.className = 'mk mk-price';
+    el.textContent = l.price ? '¥' + l.price : '面议';
+    const m = new AMap.Marker({ position: [l.lng, l.lat], content: el, anchor: 'bottom-center' });
+    m.on('click', () => showMapCard(l));
+    m.setMap(map);
+    listingMarkers.push({ marker: m, id: l.id });
+  }
+}
+function fitAll() {
+  if (!map) return;
+  const pts = [];
+  if (settings.school.lng != null) pts.push([settings.school.lng, settings.school.lat]);
+  if (settings.company.lng != null) pts.push([settings.company.lng, settings.company.lat]);
+  listings.forEach(l => { if (l.lng != null) pts.push([l.lng, l.lat]); });
+  if (pts.length) map.setFitView(null, false, [80, 60, 140, 60]);
+}
+function showMapCard(l) {
+  $('#mc-title').textContent = (l.price ? '¥' + l.price + '/月' : '价格面议') + (l.area ? ' · ' + l.area + '㎡' : '');
+  $('#mc-sub').textContent = l.address;
+  const c = l.commute || {};
+  const s = c.school || {}, co = c.company || {};
+  $('#mc-commute').textContent =
+    '🏢 公司：驾车' + fmtMin(co.drive) + ' / 公交' + fmtMin(co.transit) + '　' +
+    '🎓 学校：驾车' + fmtMin(s.drive) + ' / 公交' + fmtMin(s.transit);
+  $('#mc-detail').onclick = () => openDetail(l.id);
+  $('#map-card').classList.remove('hidden');
+}
+$('#mc-close').onclick = () => $('#map-card').classList.add('hidden');
+
+$('#btn-locate').onclick = () => {
+  if (!amapLoaded) return toast('请先配置高德 Key');
+  const geo = new AMap.Geolocation();
+  geo.getCurrentPosition((st, rs) => {
+    if (st === 'complete' && rs.position) {
+      map.setZoomAndCenter(15, [rs.position.lng, rs.position.lat]);
+    } else {
+      toast('定位失败，请检查定位权限');
+    }
+  });
+};
+
+/* ================= 通勤重算 ================= */
+async function recomputeAllCommutes() {
+  for (const l of listings) {
+    if (l.lng == null) continue;
+    l.commute = await computeCommute(l);
+    l.updatedAt = Date.now();
+    await dbPut('listings', l);
+  }
+  renderList();
+}
+
+/* ================= 列表 ================= */
+const SORTERS = {
+  new: (a, b) => b.createdAt - a.createdAt,
+  priceAsc: (a, b) => (a.price || Infinity) - (b.price || Infinity),
+  priceDesc: (a, b) => (b.price || 0) - (a.price || 0),
+  areaDesc: (a, b) => (b.area || 0) - (a.area || 0),
+  companyAsc: (a, b) => commuteVal(a, 'company') - commuteVal(b, 'company'),
+  schoolAsc: (a, b) => commuteVal(a, 'school') - commuteVal(b, 'school')
+};
+function commuteVal(l, target) {
+  const c = l.commute && l.commute[target];
+  const v = c && (c.transit != null ? c.transit : c.drive);
+  return v == null ? Infinity : v;
+}
+async function renderList() {
+  const box = $('#list-cards');
+  listTrack.revoke();
+  const key = $('#sort-select').value || 'new';
+  const arr = listings.slice().sort(SORTERS[key] || SORTERS.new);
+  if (!arr.length) {
+    box.innerHTML = '<div class="empty">还没有房源<br>点底部「＋」添加第一套吧</div>';
+    return;
+  }
+  box.innerHTML = arr.map(l => {
+    const c = l.commute || {};
+    const co = c.company || {}, s = c.school || {};
+    return '<div class="card" data-id="' + l.id + '">' +
+      '<div class="thumb" data-thumb="' + l.id + '">🏠</div>' +
+      '<div class="info">' +
+        '<div class="price">' + (l.price ? '¥' + esc(l.price) + ' <small>元/月</small>' : '<small>价格面议</small>') + '</div>' +
+        '<div class="addr">' + esc(l.address) + '</div>' +
+        '<div class="meta">' +
+          (l.area ? esc(l.area) + '㎡ · ' : '') +
+          (l.orient ? esc(l.orient) + ' · ' : '') +
+          (l.floor ? esc(l.floor) + '层' : '') +
+        '</div>' +
+        '<div class="commute">🏢 ' + fmtMin(co.transit != null ? co.transit : co.drive) +
+        ' · 🎓 ' + fmtMin(s.transit != null ? s.transit : s.drive) + '</div>' +
+      '</div></div>';
+  }).join('');
+  $$('#list-cards .card').forEach(card => {
+    card.onclick = () => openDetail(card.dataset.id);
+  });
+  // 异步填缩略图
+  for (const l of arr) {
+    const photos = await dbPhotosOf(l.id);
+    if (!photos.length) continue;
+    const holder = document.querySelector('[data-thumb="' + l.id + '"]');
+    if (!holder) continue;
+    photos.sort((a, b) => a.ts - b.ts);
+    const img = document.createElement('img');
+    img.src = listTrack.url(URL.createObjectURL(photos[0].blob));
+    holder.innerHTML = '';
+    holder.appendChild(img);
+  }
+}
+$('#sort-select').onchange = renderList;
+
+/* ================= 添加 / 编辑表单 ================= */
+let formCoords = null; // {lng,lat} 地址解析结果
+
+function resetForm() {
+  editingId = null;
+  formCoords = null;
+  pendingFiles = { agent: [], field: [] };
+  formTrack.revoke();
+  ['f-address', 'f-price', 'f-area', 'f-floor', 'f-agent', 'f-agentphone', 'f-remark'].forEach(id => { $('#' + id).value = ''; });
+  $('#f-orient').value = '';
+  $('#addr-status').textContent = '';
+  $('#prev-agent').innerHTML = '';
+  $('#prev-field').innerHTML = '';
+  $('#form-title').textContent = '添加房源';
+  $('#btn-save-listing').textContent = '保存房源';
+  $('#btn-cancel-edit').style.display = 'none';
+  hideSuggest();
+}
+$('#btn-cancel-edit').onclick = () => { resetForm(); switchView('map'); };
+
+function fillForm(l) {
+  editingId = l.id;
+  formTrack.revoke();
+  formCoords = (l.lng != null) ? { lng: l.lng, lat: l.lat } : null;
+  $('#f-address').value = l.address || '';
+  $('#f-price').value = l.price || '';
+  $('#f-area').value = l.area || '';
+  $('#f-orient').value = l.orient || '';
+  $('#f-floor').value = l.floor || '';
+  $('#f-agent').value = l.agent || '';
+  $('#f-agentphone').value = l.agentPhone || '';
+  $('#f-remark').value = l.remark || '';
+  $('#addr-status').textContent = formCoords ? '✓ 已定位' : '';
+  $('#form-title').textContent = '编辑房源';
+  $('#btn-save-listing').textContent = '保存修改';
+  $('#btn-cancel-edit').style.display = 'block';
+  pendingFiles = { agent: [], field: [] };
+  renderExistingPhotos(l.id);
+}
+
+async function renderExistingPhotos(listingId) {
+  const photos = await dbPhotosOf(listingId);
+  for (const kind of ['agent', 'field']) {
+    const box = $('#prev-' + kind);
+    box.innerHTML = '';
+    photos.filter(p => p.kind === kind).forEach(p => {
+      const url = formTrack.url(URL.createObjectURL(p.blob));
+      const div = document.createElement('div');
+      div.className = 'ph';
+      div.innerHTML = '<img src="' + url + '"><button class="del" data-pid="' + p.id + '">×</button>';
+      box.appendChild(div);
+    });
+  }
+  $$('#prev-agent .del, #prev-field .del').forEach(btn => {
+    btn.onclick = async () => {
+      await dbDel('photos', btn.dataset.pid);
+      toast('照片已删除');
+      renderExistingPhotos(listingId);
+    };
+  });
+}
+
+/* 地址联想 */
+let suggestTimer = null;
+$('#f-address').addEventListener('input', () => {
+  formCoords = null;
+  $('#addr-status').textContent = '';
+  const kw = $('#f-address').value.trim();
+  clearTimeout(suggestTimer);
+  if (!kw || !amapLoaded) { hideSuggest(); return; }
+  suggestTimer = setTimeout(() => {
+    const AC = AMap.AutoComplete || AMap.Autocomplete;
+    new AC({ city: '北京', citylimit: true }).search(kw, (st, rs) => {
+      if (st !== 'complete' || !rs.tips || !rs.tips.length) { hideSuggest(); return; }
+      const box = $('#addr-suggest');
+      box.innerHTML = '';
+      rs.tips.slice(0, 6).forEach(tip => {
+        const div = document.createElement('div');
+        div.className = 'tip';
+        div.innerHTML = esc(tip.name) + ' <span class="dist">' + esc(tip.district || '') + '</span>';
+        div.onclick = () => {
+          $('#f-address').value = tip.name + (tip.district ? '（' + tip.district + '）' : '');
+          if (tip.location && tip.location.lng) {
+            formCoords = { lng: tip.location.lng, lat: tip.location.lat };
+            $('#addr-status').textContent = '✓ 已定位：' + (tip.address || tip.name);
+          }
+          hideSuggest();
+        };
+        box.appendChild(div);
+      });
+      box.classList.remove('hidden');
+    });
+  }, 300);
+});
+function hideSuggest() { $('#addr-suggest').classList.add('hidden'); }
+document.addEventListener('click', e => {
+  if (!e.target.closest('.addr-wrap')) hideSuggest();
+});
+
+/* 照片选择与预览 */
+function bindPhotoInput(inputId, kind) {
+  $('#' + inputId).addEventListener('change', e => {
+    const files = Array.from(e.target.files || []);
+    files.forEach(f => pendingFiles[kind].push(f));
+    e.target.value = '';
+    renderPendingPhotos(kind);
+  });
+}
+function renderPendingPhotos(kind) {
+  const box = $('#prev-' + kind);
+  // 保留已存在的（编辑模式下由 renderExistingPhotos 渲染的）节点，只重画 pending
+  box.querySelectorAll('.ph.pending').forEach(n => n.remove());
+  pendingFiles[kind].forEach((f, i) => {
+    const url = formTrack.url(URL.createObjectURL(f));
+    const div = document.createElement('div');
+    div.className = 'ph pending';
+    div.innerHTML = '<img src="' + url + '"><button class="del">×</button>';
+    div.querySelector('.del').onclick = () => {
+      pendingFiles[kind].splice(i, 1);
+      renderPendingPhotos(kind);
+    };
+    box.appendChild(div);
+  });
+}
+bindPhotoInput('f-photos-agent', 'agent');
+bindPhotoInput('f-photos-field', 'field');
+
+async function compressImage(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); }
+  catch (e) {
+    bmp = await new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => res(img);
+      img.onerror = rej;
+      img.src = URL.createObjectURL(file);
+    });
+  }
+  const MAX = 1600;
+  const scale = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * scale));
+  const h = Math.max(1, Math.round(bmp.height * scale));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+  return new Promise(res => c.toBlob(b => res(b || file), 'image/jpeg', 0.82));
+}
+
+$('#btn-save-listing').onclick = async () => {
+  const address = $('#f-address').value.trim();
+  if (!address) return toast('请填写地址');
+  if (!amapLoaded) return toast('请先在「设置」里配置高德 Key');
+  const btn = $('#btn-save-listing');
+  btn.disabled = true;
+  try {
+    // 1. 定位
+    if (!formCoords) {
+      $('#addr-status').textContent = '正在解析地址…';
+      try {
+        formCoords = await geocodeAddress(address);
+        $('#addr-status').textContent = '✓ 已定位：' + (formCoords.formatted || address);
+      } catch (e) {
+        $('#addr-status').textContent = '';
+        toast('地址解析失败，试试更具体的写法');
+        btn.disabled = false;
+        return;
+      }
+    }
+    // 2. 组装记录
+    const now = Date.now();
+    let l;
+    if (editingId) {
+      l = listings.find(x => x.id === editingId);
+      if (!l) throw new Error('lost');
+    } else {
+      l = { id: uid(), createdAt: now, commute: null };
+      listings.push(l);
+    }
+    const oldAddr = l.address;
+    l.address = address;
+    l.lng = formCoords.lng; l.lat = formCoords.lat;
+    l.price = $('#f-price').value ? Number($('#f-price').value) : null;
+    l.area = $('#f-area').value ? Number($('#f-area').value) : null;
+    l.orient = $('#f-orient').value;
+    l.floor = $('#f-floor').value.trim();
+    l.agent = $('#f-agent').value.trim();
+    l.agentPhone = $('#f-agentphone').value.trim();
+    l.remark = $('#f-remark').value.trim();
+    l.updatedAt = now;
+    // 3. 保存照片
+    for (const kind of ['agent', 'field']) {
+      for (const f of pendingFiles[kind]) {
+        const blob = await compressImage(f);
+        await dbPut('photos', { id: uid(), listingId: l.id, kind: kind, blob: blob, ts: now });
+      }
+    }
+    // 4. 通勤时间（位置变了才重算）
+    if (!editingId || oldAddr !== l.address || !l.commute) {
+      toast('已保存，正在计算通勤时间…');
+      l.commute = await computeCommute(l);
+    }
+    await dbPut('listings', l);
+    const wasEditing = !!editingId;
+    resetForm();
+    renderListingMarkers();
+    renderList();
+    fitAll();
+    switchView('map');
+    toast(wasEditing ? '修改已保存' : '房源已添加');
+  } catch (e) {
+    console.error(e);
+    toast('保存失败，请重试');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+/* ================= 详情页 ================= */
+async function openDetail(id) {
+  const l = listings.find(x => x.id === id);
+  if (!l) return;
+  detailId = id;
+  detailTrack.revoke();
+  $('#map-card').classList.add('hidden');
+  $('#d-title').textContent = l.address;
+  // 照片
+  const photos = await dbPhotosOf(id);
+  photos.sort((a, b) => a.ts - b.ts);
+  const gal = $('#d-gallery');
+  if (!photos.length) {
+    gal.innerHTML = '<div class="none">暂无照片</div>';
+  } else {
+    gal.innerHTML = '';
+    photos.forEach(p => {
+      const url = detailTrack.url(URL.createObjectURL(p.blob));
+      const div = document.createElement('div');
+      div.className = 'g';
+      div.innerHTML = '<img src="' + url + '"><span class="tag">' + (p.kind === 'field' ? '实地' : '房源') + '</span>';
+      div.onclick = () => {
+        $('#lb-img').src = url;
+        $('#lightbox').classList.remove('hidden');
+      };
+      gal.appendChild(div);
+    });
+  }
+  // 基本信息
+  const rows = [
+    ['面积', l.area ? l.area + ' ㎡' : '—'],
+    ['朝向', l.orient || '—'],
+    ['楼层', l.floor || '—'],
+    ['中介', l.agent || '—'],
+    ['中介电话', l.agentPhone || '—'],
+    ['添加时间', new Date(l.createdAt).toLocaleDateString('zh-CN')]
+  ];
+  $('#d-main').innerHTML =
+    '<div class="d-price">' + (l.price ? '¥' + esc(l.price) + ' <small>元/月</small>' : '<small>价格面议</small>') + '</div>' +
+    '<div class="d-addr">' + esc(l.address) + '</div>' +
+    '<div class="d-grid">' + rows.map(r =>
+      '<div class="item"><div class="k">' + r[0] + '</div><div>' + esc(r[1]) + '</div></div>'
+    ).join('') + '</div>';
+  // 备注
+  if (l.remark) {
+    $('#d-remark-card').style.display = 'block';
+    $('#d-remark').textContent = l.remark;
+  } else {
+    $('#d-remark-card').style.display = 'none';
+  }
+  renderCommuteTable(l);
+  $('#detail').classList.add('open');
+}
+function renderCommuteTable(l) {
+  const c = l.commute || { school: {}, company: {} };
+  let html = '<table class="d-commute-table"><tr><th></th>';
+  MODES.forEach(m => { html += '<th>' + MODE_LABEL[m] + '</th>'; });
+  html += '</tr>';
+  html += '<tr><td>🏢 到公司</td>' + MODES.map(m => '<td>' + fmtMin(c.company[m]) + '</td>').join('') + '</tr>';
+  html += '<tr><td>🎓 到学校</td>' + MODES.map(m => '<td>' + fmtMin(c.school[m]) + '</td>').join('') + '</tr>';
+  html += '</table>';
+  $('#d-commute').innerHTML = html;
+}
+$('#d-back').onclick = () => { $('#detail').classList.remove('open'); detailId = null; };
+$('#lightbox').onclick = () => $('#lightbox').classList.add('hidden');
+
+$('#d-refresh').onclick = async () => {
+  const l = listings.find(x => x.id === detailId);
+  if (!l || l.lng == null) return;
+  toast('正在刷新通勤时间…');
+  l.commute = await computeCommute(l);
+  l.updatedAt = Date.now();
+  await dbPut('listings', l);
+  renderCommuteTable(l);
+  renderList();
+  toast('已刷新');
+};
+$('#d-edit').onclick = () => {
+  const l = listings.find(x => x.id === detailId);
+  if (!l) return;
+  $('#detail').classList.remove('open');
+  fillForm(l);
+  switchView('add');
+};
+$('#d-delete').onclick = async () => {
+  const l = listings.find(x => x.id === detailId);
+  if (!l) return;
+  if (!confirm('确定删除这套房源及其全部照片？')) return;
+  const photos = await dbPhotosOf(l.id);
+  for (const p of photos) await dbDel('photos', p.id);
+  await dbDel('listings', l.id);
+  listings = listings.filter(x => x.id !== l.id);
+  $('#detail').classList.remove('open');
+  renderListingMarkers();
+  renderList();
+  toast('已删除');
+};
+
+/* ================= 设置页 ================= */
+function fillSettingsForm() {
+  $('#set-key').value = settings.key || '';
+  $('#set-code').value = settings.code || '';
+  $('#set-school').value = settings.school.address || '';
+  $('#set-company').value = settings.company.address || '';
+}
+$('#set-save').onclick = async () => {
+  const newKey = $('#set-key').value.trim();
+  const newCode = $('#set-code').value.trim();
+  const changed = (newKey !== settings.key || newCode !== settings.code);
+  settings.key = newKey;
+  settings.code = newCode;
+  saveSettings();
+  const st = $('#set-status');
+  // 高德 JS API 的 Key 在脚本加载后无法热更换，只能整页重载
+  if (changed && window.AMap) {
+    st.style.color = 'var(--muted)';
+    st.textContent = '已保存，正在重新加载…';
+    setTimeout(() => location.reload(), 600);
+    return;
+  }
+  st.style.color = 'var(--muted)';
+  st.textContent = '正在连接高德地图…';
+  try {
+    await loadAmap();
+    amapLoaded = true;
+    await geocodeAddress('北京大学'); // 试调用一次，确认 Key 真正可用
+    await afterAmapReady();
+    st.style.color = '#0e9f6e';
+    st.textContent = '✓ 连接成功，地图功能已就绪';
+  } catch (e) {
+    st.style.color = 'var(--danger)';
+    st.textContent = '连接失败：请检查 Key 和安全密钥是否正确、服务平台是否为「Web端（JS API）」';
+  }
+};
+$('#set-geo').onclick = async () => {
+  if (!amapLoaded) return toast('请先保存并连接高德 Key');
+  settings.school.address = $('#set-school').value.trim() || settings.school.address;
+  settings.company.address = $('#set-company').value.trim() || settings.company.address;
+  toast('正在解析学校 / 公司地址…');
+  let ok = true;
+  for (const k of ['school', 'company']) {
+    try {
+      const r = await geocodeAddress(settings[k].address);
+      settings[k].lng = r.lng; settings[k].lat = r.lat;
+    } catch (e) {
+      ok = false;
+      toast((k === 'school' ? '学校' : '公司') + '地址解析失败，试试更具体的写法');
+    }
+  }
+  saveSettings();
+  renderFixedMarkers();
+  fitAll();
+  if (ok) {
+    toast('定位成功，正在重算通勤时间…');
+    await recomputeAllCommutes();
+    toast('完成');
+  }
+};
+
+/* 导出 / 导入 / 清空 */
+$('#btn-export').onclick = async () => {
+  toast('正在打包数据…');
+  const ls = await dbAll('listings');
+  const ps = await dbAll('photos');
+  const photosOut = [];
+  for (const p of ps) {
+    photosOut.push({
+      id: p.id, listingId: p.listingId, kind: p.kind, ts: p.ts,
+      dataUrl: await blobToDataURL(p.blob)
+    });
+  }
+  const payload = {
+    app: 'zufang', version: 1, exportedAt: Date.now(),
+    places: { school: settings.school, company: settings.company },
+    listings: ls, photos: photosOut
+  };
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+  const a = document.createElement('a');
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  a.href = URL.createObjectURL(blob);
+  a.download = '租房数据-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('已导出 ' + ls.length + ' 套房源、' + ps.length + ' 张照片');
+};
+$('#import-file').addEventListener('change', async e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const payload = JSON.parse(await file.text());
+    if (!payload || payload.app !== 'zufang') throw new Error('bad');
+    const idMap = {};
+    for (const l of (payload.listings || [])) {
+      let nid = l.id;
+      if (listings.some(x => x.id === nid)) nid = uid();
+      idMap[l.id] = nid;
+      l.id = nid;
+      await dbPut('listings', l);
+      if (!listings.some(x => x.id === nid)) listings.push(l);
+    }
+    let nPhoto = 0;
+    for (const p of (payload.photos || [])) {
+      const blob = await (await fetch(p.dataUrl)).blob();
+      await dbPut('photos', {
+        id: uid(), listingId: idMap[p.listingId] || p.listingId,
+        kind: p.kind === 'field' ? 'field' : 'agent', blob: blob, ts: p.ts || Date.now()
+      });
+      nPhoto++;
+    }
+    renderListingMarkers();
+    renderList();
+    fitAll();
+    toast('导入完成：' + (payload.listings || []).length + ' 套房源、' + nPhoto + ' 张照片');
+  } catch (err) {
+    toast('导入失败：文件格式不正确');
+  }
+});
+$('#btn-wipe').onclick = async () => {
+  if (!confirm('确定清空全部房源和照片？此操作不可恢复！')) return;
+  if (!confirm('再确认一次：真的要删除所有数据吗？')) return;
+  await dbClear();
+  listings = [];
+  renderListingMarkers();
+  renderList();
+  toast('已清空');
+};
+
+async function refreshStorageInfo() {
+  try {
+    const est = await navigator.storage.estimate();
+    const used = ((est.usage || 0) / 1024 / 1024).toFixed(1);
+    const quota = ((est.quota || 0) / 1024 / 1024 / 1024).toFixed(1);
+    $('#storage-info').textContent = '已使用约 ' + used + ' MB，浏览器配额约 ' + quota + ' GB（照片已自动压缩）';
+  } catch (e) {
+    $('#storage-info').textContent = '无法统计存储用量';
+  }
+}
+
+/* ================= 视图切换 ================= */
+function switchView(name) {
+  $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === name));
+  if (name === 'map' && map) setTimeout(() => map.resize(), 60);
+  if (name === 'list') renderList();
+  if (name === 'settings') refreshStorageInfo();
+  if (name === 'add' && !editingId) { /* 保留表单中已填内容 */ }
+}
+$$('.tab').forEach(t => { t.onclick = () => switchView(t.dataset.view); });
+
+/* ================= 启动 ================= */
+async function afterAmapReady() {
+  // 确保学校 / 公司坐标存在
+  for (const k of ['school', 'company']) {
+    if (settings[k].lng == null) {
+      try {
+        const r = await geocodeAddress(settings[k].address);
+        settings[k].lng = r.lng; settings[k].lat = r.lat;
+      } catch (e) { /* 留空，用户可在设置里修正 */ }
+    }
+  }
+  saveSettings();
+  initMap();
+  renderFixedMarkers();
+  renderListingMarkers();
+  fitAll();
+  // 补齐缺失的通勤时间
+  const missing = listings.filter(l => l.lng != null && !l.commute);
+  if (missing.length) {
+    toast('正在计算 ' + missing.length + ' 套房源的通勤时间…');
+    for (const l of missing) {
+      l.commute = await computeCommute(l);
+      await dbPut('listings', l);
+    }
+    renderList();
+  }
+}
+
+(async function boot() {
+  fillSettingsForm();
+  try {
+    db = await openDB();
+  } catch (e) {
+    toast('本地数据库打开失败，请换用系统浏览器打开');
+    return;
+  }
+  listings = await dbAll('listings');
+  renderList();
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().catch(() => {});
+  }
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+  if (settings.key && settings.code) {
+    try {
+      await loadAmap();
+      amapLoaded = true;
+      await afterAmapReady();
+    } catch (e) {
+      switchView('settings');
+      const st = $('#set-status');
+      st.style.color = 'var(--danger)';
+      st.textContent = '高德地图加载失败，请检查 Key 配置或网络';
+    }
+  } else {
+    switchView('settings');
+    const st = $('#set-status');
+    st.style.color = 'var(--muted)';
+    st.textContent = '首次使用：请先填入高德 Key 和安全密钥';
+  }
+})();

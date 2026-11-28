@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="租房整理">
+<title>租房整理</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icons/icon-180.png">
+<style>
+  :root{
+    --primary:#2563eb; --primary-dark:#1d4ed8; --danger:#dc2626;
+    --price:#e5493a; --bg:#f4f5f7; --card:#ffffff; --text:#1f2937;
+    --muted:#6b7280; --line:#e5e7eb; --radius:14px;
+    --tabbar-h:calc(56px + env(safe-area-inset-bottom));
+  }
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--bg);color:var(--text);
+    display:flex;flex-direction:column;height:100dvh;overflow:hidden;
+  }
+  button{font-family:inherit}
+  input,select,textarea{font-family:inherit;font-size:16px}
+
+  /* 顶栏 */
+  #topbar{
+    flex:none;height:52px;background:var(--primary);color:#fff;
+    display:flex;align-items:center;justify-content:center;
+    font-size:17px;font-weight:600;letter-spacing:1px;
+    padding-top:env(safe-area-inset-top);
+  }
+
+  /* 主区域与视图切换 */
+  main{flex:1;position:relative;overflow:hidden}
+  .view{position:absolute;inset:0;display:none;flex-direction:column;background:var(--bg)}
+  .view.active{display:flex}
+  .scroll{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 12px 24px}
+
+  /* 底部标签栏 */
+  #tabbar{
+    flex:none;height:var(--tabbar-h);padding-bottom:env(safe-area-inset-bottom);
+    background:#fff;border-top:1px solid var(--line);
+    display:flex;
+  }
+  .tab{
+    flex:1;border:none;background:none;color:var(--muted);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:2px;font-size:11px;cursor:pointer;
+  }
+  .tab .ico{font-size:20px;line-height:1}
+  .tab.active{color:var(--primary);font-weight:600}
+  .tab.tab-add .ico{
+    width:42px;height:42px;border-radius:50%;background:var(--primary);color:#fff;
+    display:flex;align-items:center;justify-content:center;font-size:26px;margin-top:-14px;
+    box-shadow:0 3px 8px rgba(37,99,235,.35);
+  }
+
+  /* 地图视图 */
+  #view-map{padding:0}
+  #map{flex:1;width:100%}
+  #btn-locate{
+    position:absolute;right:14px;bottom:96px;width:44px;height:44px;border-radius:50%;
+    border:none;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.25);
+    font-size:20px;cursor:pointer;z-index:5;
+  }
+  #map-card{
+    position:absolute;left:12px;right:12px;bottom:16px;z-index:6;
+    background:#fff;border-radius:var(--radius);padding:12px 14px;
+    box-shadow:0 6px 20px rgba(0,0,0,.18);
+  }
+  #map-card.hidden{display:none}
+  #map-card h3{font-size:16px;margin-bottom:2px}
+  #map-card .sub{color:var(--muted);font-size:13px;margin-bottom:6px}
+  #map-card .commute{font-size:13px;color:var(--text);margin-bottom:8px}
+  #map-card .row{display:flex;gap:10px}
+  #map-card .row button{flex:1;padding:9px 0;border-radius:10px;border:1px solid var(--line);background:#f9fafb;font-size:14px;cursor:pointer}
+  #map-card .row button.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+
+  /* 地图标注 */
+  .mk{cursor:pointer;user-select:none}
+  .mk-price{
+    background:var(--price);color:#fff;font-size:12px;font-weight:600;
+    padding:3px 8px;border-radius:20px;box-shadow:0 2px 6px rgba(0,0,0,.3);
+    white-space:nowrap;transform:translateY(-4px);
+  }
+  .mk-fixed{
+    font-size:13px;font-weight:600;color:#fff;padding:5px 10px;border-radius:10px;
+    box-shadow:0 2px 6px rgba(0,0,0,.3);white-space:nowrap;
+  }
+  .mk-school{background:#0e9f6e}
+  .mk-company{background:#7c3aed}
+
+  /* 列表视图 */
+  .list-bar{
+    flex:none;display:flex;align-items:center;gap:8px;
+    padding:10px 12px;background:#fff;border-bottom:1px solid var(--line);
+  }
+  .list-bar select{
+    flex:1;padding:8px 10px;border:1px solid var(--line);border-radius:10px;
+    background:#f9fafb;font-size:14px;color:var(--text);
+  }
+  .card{
+    background:var(--card);border-radius:var(--radius);padding:12px;
+    margin-bottom:10px;display:flex;gap:12px;box-shadow:0 1px 3px rgba(0,0,0,.06);
+    cursor:pointer;
+  }
+  .card .thumb{
+    flex:none;width:86px;height:86px;border-radius:10px;background:#eef0f3;
+    overflow:hidden;display:flex;align-items:center;justify-content:center;
+    color:#b6bcc7;font-size:24px;
+  }
+  .card .thumb img{width:100%;height:100%;object-fit:cover}
+  .card .info{flex:1;min-width:0}
+  .card .price{color:var(--price);font-size:18px;font-weight:700}
+  .card .price small{font-size:12px;font-weight:400;color:var(--muted)}
+  .card .addr{font-size:14px;margin:2px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .card .meta{font-size:12px;color:var(--muted)}
+  .card .commute{font-size:12px;color:var(--primary);margin-top:3px}
+  .empty{text-align:center;color:var(--muted);padding:60px 20px;font-size:14px;line-height:2}
+
+  /* 表单 */
+  .form-group{margin-bottom:14px}
+  .form-group label{display:block;font-size:13px;color:var(--muted);margin-bottom:5px}
+  .form-group input,.form-group select,.form-group textarea{
+    width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:10px;
+    background:#fff;font-size:15px;color:var(--text);
+  }
+  .form-group textarea{resize:vertical;min-height:70px}
+  .form-row{display:flex;gap:10px}
+  .form-row .form-group{flex:1}
+  .addr-wrap{position:relative}
+  #addr-suggest{
+    position:absolute;left:0;right:0;top:100%;z-index:20;background:#fff;
+    border:1px solid var(--line);border-radius:0 0 10px 10px;max-height:220px;overflow-y:auto;
+    box-shadow:0 8px 20px rgba(0,0,0,.12);
+  }
+  #addr-suggest.hidden{display:none}
+  #addr-suggest .tip{padding:10px 12px;border-top:1px solid var(--line);font-size:14px;cursor:pointer}
+  #addr-suggest .tip:first-child{border-top:none}
+  #addr-suggest .tip .dist{color:var(--muted);font-size:12px}
+  #addr-status{font-size:12px;color:#0e9f6e;margin-top:4px;min-height:16px}
+  .photo-input-row{display:flex;gap:10px}
+  .photo-btn{
+    flex:1;border:1px dashed #c3cbd6;border-radius:10px;background:#fff;
+    padding:14px 0;text-align:center;color:var(--muted);font-size:14px;cursor:pointer;
+  }
+  .photo-previews{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .photo-previews .ph{
+    position:relative;width:72px;height:72px;border-radius:8px;overflow:hidden;background:#eee;
+  }
+  .photo-previews .ph img{width:100%;height:100%;object-fit:cover}
+  .photo-previews .ph .del{
+    position:absolute;top:2px;right:2px;width:20px;height:20px;border-radius:50%;
+    background:rgba(0,0,0,.55);color:#fff;border:none;font-size:12px;line-height:20px;
+    text-align:center;cursor:pointer;padding:0;
+  }
+  .btn-primary{
+    width:100%;padding:13px 0;border:none;border-radius:12px;background:var(--primary);
+    color:#fff;font-size:16px;font-weight:600;cursor:pointer;
+  }
+  .btn-primary:disabled{background:#93b4f5}
+  .btn-plain{
+    width:100%;padding:12px 0;border:1px solid var(--line);border-radius:12px;
+    background:#fff;color:var(--text);font-size:15px;cursor:pointer;margin-top:10px;
+  }
+
+  /* 设置页 */
+  .set-card{background:#fff;border-radius:var(--radius);padding:14px;margin-bottom:12px}
+  .set-card h3{font-size:15px;margin-bottom:10px}
+  .set-card .hint{font-size:12px;color:var(--muted);line-height:1.7;margin-top:8px}
+  .set-card input{margin-bottom:8px}
+  #set-status{font-size:13px;margin-top:6px;min-height:18px}
+  .set-btns{display:flex;gap:10px}
+  .set-btns .btn-plain{margin-top:0}
+  .btn-danger{color:var(--danger);border-color:#fecaca}
+
+  /* 详情页 */
+  #detail{
+    position:fixed;inset:0;z-index:40;background:var(--bg);
+    display:none;flex-direction:column;
+  }
+  #detail.open{display:flex}
+  #d-header{
+    flex:none;height:52px;background:#fff;border-bottom:1px solid var(--line);
+    display:flex;align-items:center;padding:0 8px;gap:4px;
+  }
+  #d-back{border:none;background:none;font-size:22px;padding:6px 10px;cursor:pointer;color:var(--text)}
+  #d-title{flex:1;font-size:16px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #d-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:30px}
+  #d-gallery{
+    display:flex;gap:8px;overflow-x:auto;padding:12px;background:#fff;
+  }
+  #d-gallery .g{
+    flex:none;width:220px;height:160px;border-radius:10px;overflow:hidden;background:#eee;
+    position:relative;
+  }
+  #d-gallery .g img{width:100%;height:100%;object-fit:cover}
+  #d-gallery .g .tag{
+    position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.55);color:#fff;
+    font-size:11px;padding:2px 8px;border-radius:10px;
+  }
+  #d-gallery .none{color:var(--muted);font-size:13px;padding:20px 6px}
+  .d-card{background:#fff;border-radius:var(--radius);margin:12px 12px 0;padding:14px}
+  .d-price{color:var(--price);font-size:24px;font-weight:700}
+  .d-price small{font-size:13px;color:var(--muted);font-weight:400}
+  .d-addr{font-size:14px;margin-top:4px}
+  .d-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;margin-top:10px}
+  .d-grid .item{font-size:14px}
+  .d-grid .item .k{color:var(--muted);font-size:12px;margin-bottom:2px}
+  .d-commute-table{width:100%;border-collapse:collapse;margin-top:6px}
+  .d-commute-table th,.d-commute-table td{
+    text-align:center;font-size:13px;padding:8px 4px;border-bottom:1px solid var(--line);
+  }
+  .d-commute-table th{color:var(--muted);font-weight:400;font-size:12px}
+  .d-commute-table td:first-child,.d-commute-table th:first-child{text-align:left}
+  .d-actions{display:flex;gap:10px;margin:14px 12px 0}
+  .d-actions button{flex:1;padding:12px 0;border-radius:12px;font-size:15px;cursor:pointer;border:1px solid var(--line);background:#fff}
+  .d-actions .primary{background:var(--primary);color:#fff;border-color:var(--primary)}
+  .d-actions .danger{color:var(--danger);border-color:#fecaca}
+  .d-remark{font-size:14px;line-height:1.7;white-space:pre-wrap}
+
+  /* 灯箱 */
+  #lightbox{
+    position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.92);
+    display:flex;align-items:center;justify-content:center;cursor:pointer;
+  }
+  #lightbox.hidden{display:none}
+  #lightbox img{max-width:100%;max-height:100%;object-fit:contain}
+
+  /* Toast */
+  #toast{
+    position:fixed;left:50%;bottom:calc(var(--tabbar-h) + 30px);transform:translateX(-50%);
+    background:rgba(17,24,39,.92);color:#fff;font-size:14px;padding:10px 18px;
+    border-radius:20px;z-index:80;max-width:80%;text-align:center;
+    opacity:0;pointer-events:none;transition:opacity .25s;
+  }
+  #toast.show{opacity:1}
+</style>
+</head>
+<body>
+
+<header id="topbar">租房整理</header>
+
+<main>
+  <!-- 地图 -->
+  <section id="view-map" class="view active">
+    <div id="map"></div>
+    <button id="btn-locate" title="定位到我">📍</button>
+    <div id="map-card" class="hidden">
+      <h3 id="mc-title"></h3>
+      <div class="sub" id="mc-sub"></div>
+      <div class="commute" id="mc-commute"></div>
+      <div class="row">
+        <button id="mc-detail" class="primary">查看详情</button>
+        <button id="mc-close">关闭</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 列表 -->
+  <section id="view-list" class="view">
+    <div class="list-bar">
+      <select id="sort-select">
+        <option value="new">最新添加</option>
+        <option value="priceAsc">价格：低到高</option>
+        <option value="priceDesc">价格：高到低</option>
+        <option value="areaDesc">面积：大到小</option>
+        <option value="companyAsc">到公司最快</option>
+        <option value="schoolAsc">到学校最快</option>
+      </select>
+    </div>
+    <div class="scroll" id="list-cards"></div>
+  </section>
+
+  <!-- 添加 / 编辑 -->
+  <section id="view-add" class="view">
+    <div class="scroll">
+      <h2 id="form-title" style="font-size:17px;margin:4px 0 14px">添加房源</h2>
+
+      <div class="form-group addr-wrap">
+        <label>地址 *</label>
+        <input id="f-address" type="text" placeholder="小区名 / 写字楼 / 详细地址" autocomplete="off">
+        <div id="addr-suggest" class="hidden"></div>
+        <div id="addr-status"></div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>价格（元/月）</label>
+          <input id="f-price" type="number" inputmode="numeric" placeholder="如 4500">
+        </div>
+        <div class="form-group">
+          <label>面积（㎡）</label>
+          <input id="f-area" type="number" inputmode="decimal" placeholder="如 45">
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>朝向</label>
+          <select id="f-orient">
+            <option value="">未知</option>
+            <option>南</option><option>北</option><option>东</option><option>西</option>
+            <option>南北</option><option>东南</option><option>西南</option>
+            <option>东北</option><option>西北</option><option>其他</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>楼层</label>
+          <input id="f-floor" type="text" placeholder="如 3/18">
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>中介</label>
+          <input id="f-agent" type="text" placeholder="姓名 / 门店">
+        </div>
+        <div class="form-group">
+          <label>中介电话</label>
+          <input id="f-agentphone" type="tel" placeholder="选填">
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>备注</label>
+        <textarea id="f-remark" placeholder="押金方式、起租时间、优缺点……"></textarea>
+      </div>
+
+      <div class="form-group">
+        <label>照片</label>
+        <div class="photo-input-row">
+          <label class="photo-btn">🖼️ 房源照片<input id="f-photos-agent" type="file" accept="image/*" multiple hidden></label>
+          <label class="photo-btn">📷 实地照片<input id="f-photos-field" type="file" accept="image/*" multiple hidden></label>
+        </div>
+        <div class="photo-previews" id="prev-agent"></div>
+        <div class="photo-previews" id="prev-field"></div>
+      </div>
+
+      <button class="btn-primary" id="btn-save-listing">保存房源</button>
+      <button class="btn-plain" id="btn-cancel-edit" style="display:none">取消编辑</button>
+    </div>
+  </section>
+
+  <!-- 设置 -->
+  <section id="view-settings" class="view">
+    <div class="scroll">
+      <div class="set-card">
+        <h3>① 高德地图 Key</h3>
+        <input id="set-key" type="text" placeholder="Key" autocomplete="off">
+        <input id="set-code" type="text" placeholder="安全密钥（securityJsCode）" autocomplete="off">
+        <div class="set-btns"><button class="btn-plain" id="set-save">保存并连接</button></div>
+        <div id="set-status"></div>
+        <p class="hint">没有 Key？到 <b>lbs.amap.com</b> 免费注册 → 控制台 → 应用管理 → 创建应用 → 添加 Key，服务平台选「Web端（JS API）」。详细步骤见部署说明.md。</p>
+      </div>
+
+      <div class="set-card">
+        <h3>② 学校 / 公司位置</h3>
+        <label style="font-size:13px;color:var(--muted)">学校地址</label>
+        <input id="set-school" type="text">
+        <label style="font-size:13px;color:var(--muted)">公司地址</label>
+        <input id="set-company" type="text">
+        <div class="set-btns"><button class="btn-plain" id="set-geo">重新解析定位</button></div>
+        <p class="hint">解析后地图上会出现 🎓 学校、🏢 公司 两个标记；位置有偏差时，直接在地图上<b>长按拖动标记</b>微调，通勤时间会自动重算。</p>
+      </div>
+
+      <div class="set-card">
+        <h3>③ 数据备份</h3>
+        <div class="set-btns">
+          <button class="btn-plain" id="btn-export">导出全部数据</button>
+          <label class="btn-plain" style="text-align:center">导入数据<input id="import-file" type="file" accept=".json,application/json" hidden></label>
+        </div>
+        <p class="hint">数据（含照片）保存在本机浏览器里，建议定期导出备份；换手机 / 换浏览器时靠导出文件迁移。</p>
+      </div>
+
+      <div class="set-card">
+        <h3>④ 存储</h3>
+        <div id="storage-info" style="font-size:13px;color:var(--muted)">统计中…</div>
+        <div class="set-btns" style="margin-top:10px"><button class="btn-plain btn-danger" id="btn-wipe">清空全部数据</button></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- 详情页 -->
+<div id="detail">
+  <div id="d-header">
+    <button id="d-back">‹</button>
+    <div id="d-title"></div>
+  </div>
+  <div id="d-body">
+    <div id="d-gallery"></div>
+    <div class="d-card" id="d-main"></div>
+    <div class="d-card">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <b style="font-size:15px">通勤时间</b>
+        <button id="d-refresh" style="border:1px solid var(--line);background:#f9fafb;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer">↻ 刷新</button>
+      </div>
+      <div id="d-commute"></div>
+    </div>
+    <div class="d-card" id="d-remark-card" style="display:none">
+      <b style="font-size:15px">备注</b>
+      <div class="d-remark" id="d-remark" style="margin-top:6px"></div>
+    </div>
+    <div class="d-actions">
+      <button id="d-edit" class="primary">编辑</button>
+      <button id="d-delete" class="danger">删除</button>
+    </div>
+  </div>
+</div>
+
+<!-- 图片灯箱 -->
+<div id="lightbox" class="hidden"><img id="lb-img" alt=""></div>
+
+<div id="toast"></div>
+
+<!-- 底部标签栏 -->
+<nav id="tabbar">
+  <button class="tab active" data-view="map"><span class="ico">🗺️</span>地图</button>
+  <button class="tab" data-view="list"><span class="ico">📋</span>列表</button>
+  <button class="tab tab-add" data-view="add"><span class="ico">＋</span>添加</button>
+  <button class="tab" data-view="settings"><span class="ico">⚙️</span>设置</button>
+</nav>
+
+<script src="./app.js"></script>
+</body>
+</html>

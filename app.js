@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 
 /* ================= 工具 ================= */
 const $ = s => document.querySelector(s);
@@ -202,7 +202,7 @@ async function routeMinutes(mode, from, to) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const r = await routeMinutesOnce(mode, from, to);
     if (r.min != null) return r;
-    if (r.qps) { await new Promise(res => setTimeout(res, 1500)); continue; }
+    if (r.qps) { await new Promise(res => setTimeout(res, 2000)); continue; }
     if (r.err) noteRouteError(r.err);
     return { min: null, dist: null };
   }
@@ -226,9 +226,9 @@ async function computeCommute(l) {
     out[tk].ebike = ride.dist != null
       ? Math.max(1, Math.round(ride.dist / 1000 / EBIKE_SPEED * 60))
       : null;
-    await new Promise(r => setTimeout(r, 500)); // 控制频率，避免触发高德 QPS 限流
+    await new Promise(r => setTimeout(r, 800)); // 控制频率，避免触发高德 QPS 限流
     out[tk].walk = (await routeMinutes('walk', l, t)).min;
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 800));
   }
   return out;
 }
@@ -745,6 +745,44 @@ function renderCommuteTable(l) {
 }
 $('#d-back').onclick = () => { $('#detail').classList.remove('open'); detailId = null; };
 
+/* ---- 通勤时间手动填写 ---- */
+$('#d-manual').onclick = () => {
+  const l = listings.find(x => x.id === detailId);
+  if (!l) return;
+  if (!l.commute) l.commute = { school: {}, company: {} };
+  const c = l.commute;
+  const val = (tk, m) => (c[tk] && c[tk][m] != null) ? c[tk][m] : '';
+  let html = '<table class="d-commute-table"><tr><th></th>' +
+    MODES.map(m => '<th>' + MODE_LABEL[m] + '</th>').join('') + '</tr>';
+  for (const tk of ['company', 'school']) {
+    html += '<tr><td>' + (tk === 'company' ? '🏢 到公司' : '🎓 到学校') + '</td>' +
+      MODES.map(m =>
+        '<td><input class="cm-input" type="number" inputmode="numeric" min="0" data-tk="' + tk + '" data-m="' + m +
+        '" value="' + val(tk, m) + '" placeholder="—"></td>'
+      ).join('') + '</tr>';
+  }
+  html += '</table>' +
+    '<div style="display:flex;gap:10px;margin-top:10px">' +
+    '<button id="cm-save" class="btn-primary" style="flex:1;padding:10px 0">保存</button>' +
+    '<button id="cm-cancel" class="btn-plain" style="flex:1;margin-top:0;padding:10px 0">取消</button></div>' +
+    '<div style="font-size:12px;color:var(--muted);margin-top:6px">单位：分钟。可对照高德地图 App 的路线规划填写，留空表示未知。</div>';
+  $('#d-commute').innerHTML = html;
+  $('#cm-save').onclick = async () => {
+    $$('.cm-input').forEach(inp => {
+      const tk = inp.dataset.tk, m = inp.dataset.m;
+      if (!l.commute[tk]) l.commute[tk] = {};
+      const v = inp.value.trim();
+      l.commute[tk][m] = v === '' ? null : Math.max(0, Math.round(Number(v)));
+    });
+    l.updatedAt = Date.now();
+    await dbPut('listings', l);
+    renderCommuteTable(l);
+    renderList();
+    toast('通勤时间已保存');
+  };
+  $('#cm-cancel').onclick = () => renderCommuteTable(l);
+};
+
 /* ================= 灯箱（左右滑动 / 双指缩放 / 双击放大） ================= */
 let lbUrls = [], lbIndex = 0;
 let lbScale = 1, lbX = 0, lbY = 0;
@@ -1096,6 +1134,8 @@ async function afterAmapReady() {
     for (const l of missing) {
       l.commute = await computeCommute(l);
       await dbPut('listings', l);
+      if (commuteEmpty(l.commute)) break; // 接口持续失败时停止，避免请求风暴加剧限流
+      await new Promise(r => setTimeout(r, 1000));
     }
     renderList();
   }

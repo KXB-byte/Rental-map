@@ -223,6 +223,7 @@
   }
   .d-commute-table th{color:var(--muted);font-weight:400;font-size:12px}
   .d-commute-table td:first-child,.d-commute-table th:first-child{text-align:left}
+  .cm-input{width:54px;padding:6px 4px;border:1px solid var(--line);border-radius:8px;text-align:center;font-size:14px}
   .d-actions{display:flex;gap:10px;margin:14px 12px 0}
   .d-actions button{flex:1;padding:12px 0;border-radius:12px;font-size:15px;cursor:pointer;border:1px solid var(--line);background:#fff}
   .d-actions .primary{background:var(--primary);color:#fff;border-color:var(--primary)}
@@ -416,7 +417,10 @@
     <div class="d-card">
       <div style="display:flex;justify-content:space-between;align-items:center">
         <b style="font-size:15px">通勤时间</b>
-        <button id="d-refresh" style="border:1px solid var(--line);background:#f9fafb;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer">↻ 刷新</button>
+        <div style="display:flex;gap:8px">
+          <button id="d-manual" style="border:1px solid var(--line);background:#f9fafb;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer">✎ 手动填写</button>
+          <button id="d-refresh" style="border:1px solid var(--line);background:#f9fafb;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer">↻ 自动计算</button>
+        </div>
       </div>
       <div id="d-commute"></div>
     </div>
